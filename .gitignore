@@ -1,0 +1,28 @@
+
+# Local IDE and AI assistant directories
+/.claude/
+/.impeccable/
+/.agents/
+/skills-lock.json
+.vscode/
+.idea/
+
+# Node modules and build files (in subdirectories)
+**/node_modules/
+**/dist/
+**/dist-ssr/
+
+# TypeScript build info cache
+**/*.tsbuildinfo
+
+# Log files
+**/*.log
+.DS_Store
+*.exe
+
+# Emitted by `tsc -b` from vite.config.ts (tsconfig.node.json)
+/vite.config.js
+/vite.config.d.ts
+
+# Capture-panel exports (local test data)
+/ak820-capture-*.json
