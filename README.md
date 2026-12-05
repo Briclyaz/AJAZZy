@@ -7,7 +7,7 @@
 **Configure the AJAZZ AK820 & AK820 MAX ULTRA HE keyboards directly in your browser with zero installs.**
 
 <a href="LICENSE"><img alt="license: AGPL v3" src="https://img.shields.io/badge/license-AGPL--3.0-e3b419"></a>
-<a href="package.json"><img alt="version 0.4.4" src="https://img.shields.io/badge/version-0.4.4-5c5f63"></a>
+<a href="package.json"><img alt="version v0.1" src="https://img.shields.io/badge/version-v0.1-5c5f63"></a>
 <a href="https://developer.mozilla.org/docs/Web/API/WebHID_API"><img alt="WebHID API" src="https://img.shields.io/badge/WebHID-API-10b981?logo=googlechrome&logoColor=white"></a>
 <a href="https://react.dev"><img alt="React 18" src="https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black"></a>
 <a href="https://www.typescriptlang.org"><img alt="TypeScript 5.6" src="https://img.shields.io/badge/TypeScript-5.6-3178C6?logo=typescript&logoColor=white"></a>
