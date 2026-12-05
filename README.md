@@ -2,11 +2,9 @@
 
 <img src="public/icon.svg" alt="AJAZZ AK820 Vector Icon" width="150" />
 
-# AJAZZ AK820 Web Driver
+# AJAZZy
 
 **Configure the AJAZZ AK820 & AK820 MAX ULTRA HE keyboards directly in your browser with zero installs.**
-
-### [▶ Open the live app: ak820-web.vercel.app](https://ak820-web.vercel.app)
 
 <a href="LICENSE"><img alt="license: AGPL v3" src="https://img.shields.io/badge/license-AGPL--3.0-e3b419"></a>
 <a href="package.json"><img alt="version 0.4.4" src="https://img.shields.io/badge/version-0.4.4-5c5f63"></a>
@@ -33,6 +31,8 @@ No installation, no background services, and no administrator privileges require
 While the official vendor suite is Windows-only, this driver communicates directly with the keyboard over the [WebHID API](https://developer.mozilla.org/docs/Web/API/WebHID_API). The packet framing is reverse-engineered directly from real USB traffic, verified byte-for-byte against hardware captures, and tested on physical AK820 devices.
 
 > **Disclaimer:** Independent open-source project. Not affiliated with or endorsed by AJAZZ.
+>
+> **Fork Notice:** **AJAZZy** is a modified fork of [jaeef/Ajazz-ak820-Webdriver](https://github.com/jaeef/Ajazz-ak820-Webdriver) (original work by Abu Saleh Mohammad Jaeef, licensed under [AGPL-3.0](LICENSE)), updated and extended with modifications by [Briclyaz](https://github.com/Briclyaz).
 
 ---
 
@@ -99,7 +99,7 @@ Release notes live in [`CHANGELOG.md`](CHANGELOG.md).
 
 ```
 ├── index.html               Vite HTML entry
-├── public/                  Static assets (AK820 vector icon, wired keyboard photo)
+├── public/                  Static assets (icons, OG preview, robots.txt, sitemap.xml)
 ├── src/
 │   ├── main.tsx               React application entry point (wrapped in I18nProvider)
 │   ├── App.tsx                Root state orchestration, EVision & HFD apply pipelines
@@ -114,11 +114,15 @@ Release notes live in [`CHANGELOG.md`](CHANGELOG.md).
 │       ├── keymap.ts          AK820 75% column-major key matrix geometry
 │       ├── ak820maxLayout.ts  AK820 MAX HE 75% row-major matrix slots (82 keys)
 │       ├── i18n.ts            EN / RU translations and mode name localization
+│       ├── links.ts           Repository, issue tracker, and changelog URLs
 │       ├── store.ts           localStorage persistence (settings, EVision profiles, HE profiles)
 │       ├── report.ts          Plain-text diagnostics report formatter
 │       ├── hooks.ts           Device hooks, HFD transactions, and useHfdState
 │       └── types.ts           TypeScript domain interfaces
-├── scripts/check-protocol.ts  EVision & HFD golden protocol verification suite
+├── scripts/
+│   ├── check-protocol.ts      EVision & HFD golden protocol verification suite
+│   ├── build-portable.ps1     Standalone Windows portable executable builder
+│   └── portable/Program.cs    Embedded static host & Chromium app launcher
 ├── docs/
 │   ├── protocol.md            Reverse-engineered AK820 EVision protocol specification
 │   ├── ak820max-he-protocol.md  AJAZZ AK820 MAX ULTRA HE (HFD) WebHID protocol specification
@@ -186,9 +190,9 @@ Earlier reverse-engineering work that helped:
 
 ## Author
 
-Developed by **[Abu Saleh Mohammad Jaeef](https://github.com/jaeef)**  
-Portfolio: [jaeef-portfolio.vercel.app](https://jaeef-portfolio.vercel.app/)
+- Maintained & modified by **[Briclyaz](https://github.com/Briclyaz)**
+- Repository: [Briclyaz/AJAZZy](https://github.com/Briclyaz/AJAZZy)
 
 ## License
 
-[AGPL-3.0](LICENSE) © Abu Saleh Mohammad Jaeef
+[AGPL-3.0](LICENSE)
