@@ -30,6 +30,12 @@ const SWITCH_PRESETS: &[(&str, f64)] = &[
 
 pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
     let ru = app.lang == Lang::Ru;
+    if let Some(pressed_slot) = app.he_last_pressed_slot.take() {
+        app.he_monitor_slot = Some(pressed_slot);
+        if app.he_selected_keys.len() <= 1 {
+            app.he_selected_keys = vec![pressed_slot];
+        }
+    }
     let max_travel = SWITCH_PRESETS
         .get(app.he_switch_idx)
         .map(|s| s.1)
@@ -49,7 +55,9 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
                 badges.insert(slot, b.page.as_str().to_owned());
             }
         }
-        if rt.is_whole_fast && !badges.contains_key(&slot) {
+        if (rt.is_whole_fast || rt.press_rt > 0.0 || rt.release_rt > 0.0)
+            && !badges.contains_key(&slot)
+        {
             badges.insert(slot, "RT".to_owned());
         }
         if let Some(sample) = app.he_calibration.keys.get(&slot) {
@@ -95,6 +103,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
 
     let out = ui.vertical_centered(|ui| show_board(ui, "he_board", &state)).inner;
     if let Some((slot, mods)) = out.clicked_key {
+        app.he_monitor_slot = Some(slot);
         if mods.shift || mods.ctrl {
             if let Some(pos) = app.he_selected_keys.iter().position(|&s| s == slot) {
                 if app.he_selected_keys.len() > 1 {
@@ -117,7 +126,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
             app.he_selected_keys = AK820MAX_KEY_LAYOUT.iter().map(|k| k.value).collect();
         }
         if btn(ui, None, "WASD", BtnKind::Outline, 30.0).clicked() {
-            app.he_selected_keys = vec![29, 44, 45, 46];
+            app.he_selected_keys = vec![34, 49, 50, 51];
         }
         if btn(ui, None, if ru { "Сбросить выделение" } else { "Clear Sel" }, BtnKind::Ghost, 30.0).clicked() {
             app.he_selected_keys.truncate(1);
@@ -133,6 +142,26 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
             )
             .color(INK_2),
         );
+        if app.connected && app.is_hfd() {
+            let live_on = app.he_calibration.simulating || app.he_calibration.active;
+            let live_lbl = if app.he_calibration.active {
+                if ru { "Калибровка (Live)" } else { "Calibrating (Live)" }
+            } else if live_on {
+                if ru { "Live-мониторинг: ВКЛ" } else { "Live Monitor: ON" }
+            } else if app.he_sim_unsupported {
+                if ru { "Мониторинг: HID" } else { "Monitor: HID" }
+            } else if ru {
+                "Live-мониторинг: ВЫКЛ"
+            } else {
+                "Live Monitor: OFF"
+            };
+            let live_kind = if live_on { BtnKind::Primary } else { BtnKind::Outline };
+            if btn(ui, Some(Icon::Activity), live_lbl, live_kind, 30.0).clicked()
+                && !app.he_calibration.active
+            {
+                set_he_live_monitoring(app, !(live_on || app.he_live_monitor));
+            }
+        }
         if let Some(mode_name) = &app.he_profile.rt_mode_name {
             if !mode_name.is_empty() {
                 pill_badge_icon(ui, None, mode_name, MUSTARD_2, MUSTARD_INK, MUSTARD);
@@ -170,8 +199,14 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
 }
 
 fn show_actuation_rt(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_travel: f64) {
-    let primary_slot = app.he_selected_keys.first().copied().unwrap_or(29);
+    let primary_slot = app.he_selected_keys.first().copied().unwrap_or(34);
+    let monitor_slot = if app.he_selected_keys.len() > 1 {
+        app.he_monitor_slot.unwrap_or(primary_slot)
+    } else {
+        primary_slot
+    };
     let key_name = get_max_key_by_slot(primary_slot).map(|k| k.label).unwrap_or("Key");
+    let monitor_key_name = get_max_key_by_slot(monitor_slot).map(|k| k.label).unwrap_or(key_name);
     let step = match app.hfd_device_info.rt_precision {
         1 => 0.05,
         2 => 0.01,
@@ -180,16 +215,38 @@ fn show_actuation_rt(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_travel
     let min_act = app.he_profile.game_mode.top_dead_zone.max(0.1);
     let max_act = (max_travel - app.he_profile.game_mode.bottom_dead_zone).max(min_act + 0.2);
 
-    let live_mm = app
-        .he_calibration
-        .keys
-        .get(&primary_slot)
-        .map(|s| s.key_stroke as f32)
-        .unwrap_or_else(|| if app.demo_mode { app.he_demo_travel_mm as f32 } else { 0.0 });
+    let phys_pressed = get_max_key_by_slot(monitor_slot)
+        .is_some_and(|k| k.key_code != 0 && app.pressed_hid_usages.contains(&k.key_code));
+    let hall_sample = app.he_calibration.keys.get(&monitor_slot);
+    let has_analog_stream = app.he_last_travel_at.is_some();
+    let live_mm = if has_analog_stream {
+        hall_sample.map(|s| s.key_stroke as f32).unwrap_or(0.0)
+    } else if app.demo_mode && app.he_demo_travel_mm > 0.02 && app.he_selected_keys.contains(&monitor_slot) {
+        app.he_demo_travel_mm as f32
+    } else if phys_pressed {
+        max_travel as f32
+    } else {
+        hall_sample.map(|s| s.key_stroke as f32).unwrap_or(0.0)
+    };
+    let live_status = if has_analog_stream {
+        "LIVE"
+    } else if app.demo_mode {
+        "DEMO"
+    } else if app.he_sim_unsupported {
+        "HID"
+    } else if app.he_calibration.active || app.he_calibration.simulating {
+        "LIVE"
+    } else if app.connected && app.is_24g() {
+        "HID"
+    } else {
+        "OFF"
+    };
 
     two_columns(ui, 14.0, app, |ui, app| {
         card_frame().show(ui, |ui| {
             let mut rt = app.hfd_rt_for(primary_slot);
+            let mut rt_changed = false;
+            let mut rt_on = rt.is_whole_fast || rt.press_rt > 0.0 || rt.release_rt > 0.0;
             ui.horizontal(|ui| {
                 ui_icon(ui, Icon::Gauge, 16.0, MUSTARD_INK);
                 card_heading(
@@ -205,18 +262,28 @@ fn show_actuation_rt(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_travel
             });
             ui.add_space(6.0);
 
+            let gauge_rt = if monitor_slot == primary_slot {
+                rt
+            } else {
+                app.hfd_rt_for(monitor_slot)
+            };
+            let gauge_rt_on = gauge_rt.is_whole_fast || gauge_rt.press_rt > 0.0 || gauge_rt.release_rt > 0.0;
             // Precision Horizontal Switch Travel Gauge (exact parity with `.he-gauge` in he.css)
             draw_precision_horizontal_gauge(
                 ui,
-                key_name,
+                monitor_key_name,
                 max_travel as f32,
                 app.he_profile.game_mode.top_dead_zone as f32,
                 app.he_profile.game_mode.bottom_dead_zone as f32,
-                rt.trigger_key_stroke as f32,
-                rt.is_whole_fast,
-                rt.press_rt as f32,
-                rt.release_rt as f32,
+                gauge_rt.trigger_key_stroke as f32,
+                gauge_rt_on,
+                gauge_rt.press_rt as f32,
+                gauge_rt.release_rt as f32,
                 live_mm,
+                live_status,
+                has_analog_stream,
+                app.is_24g(),
+                ru,
                 app.reduce_motion,
             );
             ui.add_space(10.0);
@@ -225,7 +292,7 @@ fn show_actuation_rt(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_travel
                 ui,
                 if ru { "Точка срабатывания (Actuation)" } else { "Actuation Point" },
             );
-            custom_range_slider(
+            if custom_range_slider(
                 ui,
                 "he_act_sl",
                 &mut rt.trigger_key_stroke,
@@ -233,40 +300,64 @@ fn show_actuation_rt(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_travel
                 max_act,
                 step,
                 " mm",
-            );
+            ) {
+                rt_changed = true;
+            }
 
             ui.add_space(8.0);
             subtle_card_frame().show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    toggle_switch(ui, &mut rt.is_whole_fast);
+                    if toggle_switch(ui, &mut rt_on).changed() {
+                        rt_changed = true;
+                        if rt_on {
+                            if rt.press_rt <= 0.0 {
+                                rt.press_rt = 0.3;
+                            }
+                            if rt.release_rt <= 0.0 {
+                                rt.release_rt = 0.3;
+                            }
+                        } else {
+                            rt.is_whole_fast = false;
+                            rt.press_rt = 0.0;
+                            rt.release_rt = 0.0;
+                        }
+                    }
                     ui_icon(ui, Icon::Zap, 14.0, MUSTARD_INK);
                     ui.label(text_semibold("Rapid Trigger (RT)", 13.5).color(INK));
                 });
-                ui.add_enabled_ui(rt.is_whole_fast, |ui| {
+                ui.add_enabled_ui(rt_on, |ui| {
                     ui.add_space(6.0);
                     field_label(
                         ui,
                         if ru { "Чувствительность нажатия (Press RT)" } else { "Press Sensitivity" },
                     );
-                    custom_range_slider(ui, "he_prt", &mut rt.press_rt, step, 2.0, step, " mm");
+                    if custom_range_slider(ui, "he_prt", &mut rt.press_rt, step, 2.0, step, " mm") {
+                        rt_changed = true;
+                    }
 
                     field_label(
                         ui,
                         if ru { "Чувствительность отпускания (Release RT)" } else { "Release Sensitivity" },
                     );
-                    custom_range_slider(ui, "he_rrt", &mut rt.release_rt, step, 2.0, step, " mm");
+                    if custom_range_slider(ui, "he_rrt", &mut rt.release_rt, step, 2.0, step, " mm") {
+                        rt_changed = true;
+                    }
                 });
                 ui.add_space(4.0);
-                labeled_toggle(
+                if labeled_toggle(
                     ui,
                     &mut rt.is_rampage_mode,
                     if ru { "Непрерывный RT (Continuous / Rampage)" } else { "Continuous Rapid Trigger" },
-                );
+                ) {
+                    rt_changed = true;
+                }
             });
 
-            let sel = app.he_selected_keys.clone();
-            for s in &sel {
-                *app.hfd_rt_mut(*s) = rt;
+            if rt_changed {
+                let sel = app.he_selected_keys.clone();
+                for s in &sel {
+                    *app.hfd_rt_mut(*s) = rt;
+                }
             }
 
             ui.add_space(10.0);
@@ -368,14 +459,20 @@ fn draw_precision_horizontal_gauge(
     press_rt: f32,
     release_rt: f32,
     live_mm: f32,
+    live_status: &str,
+    has_analog_stream: bool,
+    is_24g: bool,
+    ru: bool,
     reduce_motion: bool,
 ) {
     let max_m = max_mm.max(1.0);
     let anim_live = if reduce_motion {
         live_mm
     } else {
-        ui.ctx().animate_value_with_time(ui.make_persistent_id(("gauge_live", key_name)), live_mm, 0.06)
+        ui.ctx().animate_value_with_time(ui.make_persistent_id(("gauge_live", key_name)), live_mm, 0.03)
     };
+    let actuated = anim_live >= actuation && anim_live > 0.02;
+    let pct = ((live_mm / max_m) * 100.0).round().clamp(0.0, 100.0) as u32;
 
     egui::Frame::NONE
         .fill(Color32::from_rgb(0x18, 0x1A, 0x20))
@@ -388,14 +485,50 @@ fn draw_precision_horizontal_gauge(
                     text_semibold(format!("{key_name} • Travel Gauge"), 13.0)
                         .color(Color32::from_rgb(0xF3, 0xF4, 0xF6)),
                 );
+                let (pill_bg, pill_fg) = match live_status {
+                    "LIVE" => (
+                        Color32::from_rgba_unmultiplied(0x22, 0xC5, 0x5E, 36),
+                        Color32::from_rgb(0x4A, 0xDE, 0x80),
+                    ),
+                    "HID" | "DEMO" | "WAIT" => (
+                        Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, 32),
+                        Color32::from_rgb(0x7D, 0xD3, 0xFC),
+                    ),
+                    _ => (
+                        Color32::from_white_alpha(14),
+                        Color32::from_rgb(0x94, 0xA3, 0xB8),
+                    ),
+                };
+                egui::Frame::NONE
+                    .fill(pill_bg)
+                    .corner_radius(CornerRadius::same(99))
+                    .inner_margin(egui::Margin::symmetric(7, 2))
+                    .show(ui, |ui| {
+                        ui.label(text_mono_bold(live_status, 10.5).color(pill_fg));
+                    });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let rt_txt = if rt_on {
-                        format!("Act {actuation:.2}mm  •  P:{press_rt:.2} / R:{release_rt:.2}")
+                        format!("Act {actuation:.2}mm • P:{press_rt:.2} / R:{release_rt:.2}")
                     } else {
                         format!("Act {actuation:.2}mm")
                     };
                     ui.label(
                         text_mono(rt_txt, 12.0).color(Color32::from_rgb(0xCB, 0xD5, 0xE1)),
+                    );
+                    let live_col = if actuated {
+                        Color32::from_rgb(0x4A, 0xDE, 0x80)
+                    } else if anim_live > 0.02 {
+                        Color32::from_rgb(0x38, 0xBD, 0xF8)
+                    } else {
+                        Color32::from_rgb(0x94, 0xA3, 0xB8)
+                    };
+                    let readout = if has_analog_stream {
+                        format!("{live_mm:.2}mm ({pct}%)")
+                    } else {
+                        format!("{live_mm:.2}mm")
+                    };
+                    ui.label(
+                        text_mono_bold(readout, 12.5).color(live_col),
                     );
                 });
             });
@@ -440,21 +573,42 @@ fn draw_precision_horizontal_gauge(
                 clipped.rect_stroke(rt_r, CornerRadius::same(2), Stroke::new(1.0_f32, Color32::from_rgb(0x34, 0xC7, 0x59)), StrokeKind::Inside);
             }
 
-            // Live travel cyan gradient bar
+            // Live travel gradient bar
             if anim_live > 0.02 {
                 let lx = x_for_mm(anim_live);
                 let live_r = Rect::from_min_max(
                     Pos2::new(track_r.left() + 2.0, track_r.top() + 3.0),
                     Pos2::new(lx.max(track_r.left() + 4.0), track_r.bottom() - 3.0),
                 );
+                let (c_left, c_right) = if actuated {
+                    (
+                        Color32::from_rgba_unmultiplied(0x22, 0xC5, 0x5E, 105),
+                        Color32::from_rgba_unmultiplied(0x4A, 0xDE, 0x80, 235),
+                    )
+                } else {
+                    (
+                        Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, 95),
+                        Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, 225),
+                    )
+                };
                 let mut m = Mesh::default();
-                m.colored_vertex(live_r.left_top(), Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, 95));
-                m.colored_vertex(live_r.right_top(), Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, 225));
-                m.colored_vertex(live_r.right_bottom(), Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, 225));
-                m.colored_vertex(live_r.left_bottom(), Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, 95));
+                m.colored_vertex(live_r.left_top(), c_left);
+                m.colored_vertex(live_r.right_top(), c_right);
+                m.colored_vertex(live_r.right_bottom(), c_right);
+                m.colored_vertex(live_r.left_bottom(), c_left);
                 m.add_triangle(0, 1, 2);
                 m.add_triangle(0, 2, 3);
                 clipped.add(Shape::mesh(m));
+
+                let tip_col = if actuated {
+                    Color32::from_rgb(0xBB, 0xF7, 0xD0)
+                } else {
+                    Color32::from_rgb(0xE0, 0xF2, 0xFE)
+                };
+                clipped.line_segment(
+                    [Pos2::new(lx, track_r.top() + 2.0), Pos2::new(lx, track_r.bottom() - 2.0)],
+                    Stroke::new(2.0_f32, tip_col),
+                );
             }
 
             // Glowing yellow actuation needle
@@ -486,7 +640,23 @@ fn draw_precision_horizontal_gauge(
                     Color32::from_rgb(0xA8, 0xB3, 0xC4),
                 );
             }
+            if !has_analog_stream && (app_is_hid_fallback(live_status) || (is_24g && !live_status.eq("LIVE"))) {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(if ru {
+                        "Аналоговый поток 0xFB не поступает — виден только факт нажатия (0% / 100%). Для плавного хода 0–100% подключите USB-C."
+                    } else {
+                        "No analog 0xFB stream — showing digital actuation only (0% / 100%). Use USB-C for analog travel %."
+                    })
+                    .size(11.5)
+                    .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
+                );
+            }
         });
+}
+
+fn app_is_hid_fallback(live_status: &str) -> bool {
+    live_status == "HID"
 }
 
 fn draw_diagonal_hatch(painter: &egui::Painter, rect: Rect, color: Color32) {
@@ -497,6 +667,33 @@ fn draw_diagonal_hatch(painter: &egui::Painter, rect: Rect, color: Color32) {
             Stroke::new(1.2_f32, color),
         );
         x += 7.0;
+    }
+}
+
+fn set_he_live_monitoring(app: &mut AppState, enabled: bool) {
+    app.he_live_monitor = enabled;
+    if enabled {
+        app.he_sim_unsupported = false;
+        if app.connected {
+            app.he_sim_requested = true;
+            app.hid.send(HidCommand::HfdStartSimulation {
+                frame_version: app.hfd_device_info.frame_version,
+            });
+        } else {
+            app.he_calibration.simulating = true;
+        }
+    } else {
+        app.he_sim_requested = false;
+        if app.connected {
+            if app.he_calibration.simulating {
+                app.he_calibration.simulating = false;
+                app.hid.send(HidCommand::HfdStopSimulation {
+                    frame_version: app.hfd_device_info.frame_version,
+                });
+            }
+        } else {
+            app.he_calibration.simulating = false;
+        }
     }
 }
 
@@ -517,7 +714,7 @@ fn upload_rt(app: &mut AppState, ru: bool) {
 }
 
 fn show_advanced_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_travel: f64) {
-    let slot = app.he_selected_keys.first().copied().unwrap_or(29);
+    let slot = app.he_selected_keys.first().copied().unwrap_or(34);
     let slot_label = get_max_key_by_slot(slot).map(|k| k.label).unwrap_or("Key");
 
     let cur_adv = match app.he_adv_mode {
@@ -905,7 +1102,7 @@ fn sync_he_keymap(app: &mut AppState, ru: bool) {
 }
 
 fn show_calibration(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_travel: f64) {
-    let primary_slot = app.he_selected_keys.first().copied().unwrap_or(29);
+    let primary_slot = app.he_selected_keys.first().copied().unwrap_or(34);
     let primary_label = get_max_key_by_slot(primary_slot).map(|k| k.label).unwrap_or("W");
     let cal_ok_count = app.he_calibration.keys.values().filter(|s| s.calibrated).count();
 
@@ -913,6 +1110,8 @@ fn show_calibration(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_travel:
         ui.horizontal_wrapped(|ui| {
             if !app.he_calibration.active {
                 if btn(ui, Some(Icon::Play), if ru { "Начать калибровку" } else { "Start Calibration" }, BtnKind::Primary, 36.0).clicked() {
+                    app.he_calibration.simulating = false;
+                    app.he_sim_requested = false;
                     if app.connected {
                         app.hid.send(HidCommand::HfdStartCalibration {
                             frame_version: app.hfd_device_info.frame_version,
@@ -934,28 +1133,28 @@ fn show_calibration(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_travel:
 
             if !app.he_calibration.simulating {
                 if btn(ui, Some(Icon::Activity), if ru { "Тест хода (Live)" } else { "Start Travel Test" }, BtnKind::Outline, 36.0).clicked() {
-                    if app.connected {
-                        app.hid.send(HidCommand::HfdStartSimulation {
-                            frame_version: app.hfd_device_info.frame_version,
-                        });
-                    } else {
-                        app.he_calibration.simulating = true;
-                    }
+                    set_he_live_monitoring(app, true);
                 }
             } else if btn(ui, Some(Icon::PowerOff), if ru { "Стоп тест" } else { "Stop Travel Test" }, BtnKind::Outline, 36.0).clicked() {
-                if app.connected {
-                    app.hid.send(HidCommand::HfdStopSimulation {
-                        frame_version: app.hfd_device_info.frame_version,
-                    });
-                } else {
-                    app.he_calibration.simulating = false;
-                }
+                set_he_live_monitoring(app, false);
             }
 
             if btn(ui, Some(Icon::RotateCw), if ru { "Сбросить калибровку" } else { "Clear Calibration" }, BtnKind::Danger, 36.0).clicked() && app.connected {
                 app.hid.send(HidCommand::HfdFactoryReset(hfd_reset_subcmd::CLEAR_CALIBRATION));
             }
         });
+
+        if app.connected && app.is_24g() && (app.he_calibration.active || app.he_calibration.simulating) && app.he_last_travel_at.is_none() {
+            ui.add_space(6.0);
+            muted_note(
+                ui,
+                if ru {
+                    "Ожидание телеметрии 0x55 0xFB от клавиатуры… Если при нажатии клавиш показания остаются 0.00 mm, прошивка по 2.4G не транслирует поток датчика — подключите клавиатуру по USB-C."
+                } else {
+                    "Waiting for 0x55 0xFB sensor telemetry… If travel stays at 0.00 mm when pressing keys, 2.4G firmware may not stream sensor telemetry — connect via USB-C."
+                },
+            );
+        }
 
         ui.add_space(10.0);
 

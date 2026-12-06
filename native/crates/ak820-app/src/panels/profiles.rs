@@ -73,17 +73,28 @@ fn show_hfd_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                         Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
                             Ok(val) => match app.store.import_official_json(&val) {
                                 Ok(imported) => {
+                                    app.hfd_led_dirty_at = None;
+                                    app.hfd_game_mode_pending = 0;
                                     app.store.set_active_he_name(Some(&imported.name));
                                     app.he_profile = imported.clone();
                                     app.he_profiles = app.store.add_he_profile(imported.clone());
                                     if app.connected {
+                                        app.busy = Some("load_profile".to_owned());
                                         app.hid.send(HidCommand::HfdLoadFullProfile {
                                             profile: imported,
                                             rt_precision: app.hfd_device_info.rt_precision,
                                             macro_space_size: app.hfd_device_info.macro_space_size,
                                         });
+                                    } else {
+                                        app.notify(
+                                            if ru {
+                                                format!("Профиль «{}» импортирован", app.he_profile.name)
+                                            } else {
+                                                format!("Imported \"{}\"", app.he_profile.name)
+                                            },
+                                            false,
+                                        );
                                     }
-                                    app.notify(if ru { "Профиль импортирован" } else { "Official JSON imported" }, false);
                                 }
                                 Err(e) => app.notify(format!("Import error: {e}"), true),
                             },
@@ -197,6 +208,8 @@ fn show_hfd_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
 
         if let Some(idx) = load_idx {
             let prof = app.he_profiles[idx].clone();
+            app.hfd_led_dirty_at = None;
+            app.hfd_game_mode_pending = 0;
             app.store.set_active_he_name(Some(&prof.name));
             app.he_profile = prof.clone();
             if app.connected {

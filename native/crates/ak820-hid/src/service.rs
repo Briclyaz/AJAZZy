@@ -19,7 +19,7 @@ use ak820_proto::hfd_protocol::{
     parse_hfd_dks, parse_hfd_game_mode, parse_hfd_led_effect, parse_hfd_macro_blob,
     parse_hfd_macro_directory, parse_hfd_magnetic_rt, unpack_hfd_24g_live_rgb32,
     unpack_hfd_24g_live_rgb64, verify_hfd_set_profile_reply, HfdAsyncEvent,
-    HFD_DEFAULT_PACKET_SIZE, HFD_MAGIC_IN,
+    HFD_DEFAULT_PACKET_SIZE, HFD_LED_CUSTOM_MODE, HFD_MAGIC_IN,
 };
 use ak820_proto::protocol::{
     build_apply_packets, build_custom_mode_packet, build_keyboard_options_packets,
@@ -242,6 +242,10 @@ pub enum HidEvent {
     HfdMagneticRtApplied(Vec<HfdMagneticAxisRT>),
     HfdDksApplied(Vec<HfdDksEntry>),
     HfdMacrosApplied(Vec<HfdMacro>),
+    HfdFullProfileApplied {
+        profile: Box<HeProfile>,
+        failed_sections: Vec<String>,
+    },
     HfdProfileSwitched(u8),
     HfdFactoryResetDone(u8),
     HfdCalibrationStarted(u8),
@@ -249,6 +253,7 @@ pub enum HidEvent {
     HfdCalibrationV2Samples(Vec<HfdTravelSample>),
     HfdSimulationStarted,
     HfdSimulationStopped,
+    HfdSimulationUnavailable,
     HfdBatteryUpdated(u8),
     HfdAsync(HfdAsyncEvent),
     Error {
@@ -324,6 +329,8 @@ fn worker_loop(
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
     let mut active: Option<ActiveConnection> = None;
+    let mut cal_active = false;
+    let mut sim_active = false;
 
     // Subscribe to logger for unsolicited HFD async events.
     let async_rx = logger.subscribe();
@@ -360,6 +367,8 @@ fn worker_loop(
                 show_all,
                 protocol_setting,
             } => {
+                cal_active = false;
+                sim_active = false;
                 if let Some(conn) = active.take() {
                     conn.close();
                 }
@@ -391,6 +400,8 @@ fn worker_loop(
                 path,
                 protocol_setting,
             } => {
+                cal_active = false;
+                sim_active = false;
                 if let Some(conn) = active.take() {
                     conn.close();
                 }
@@ -409,6 +420,8 @@ fn worker_loop(
                 }
             }
             HidCommand::Disconnect => {
+                cal_active = false;
+                sim_active = false;
                 if let Some(conn) = active.take() {
                     conn.close();
                 }
@@ -736,54 +749,146 @@ fn worker_loop(
                 macro_space_size,
             } => {
                 let Some(conn) = active.as_ref() else {
-                    emit(&ev_tx, &wake, HidEvent::HfdGameModeApplied(profile.game_mode));
-                    emit(&ev_tx, &wake, HidEvent::HfdLedApplied(profile.lighting));
-                    emit(&ev_tx, &wake, HidEvent::HfdCustomLedsApplied(profile.custom_leds));
-                    emit(&ev_tx, &wake, HidEvent::HfdKeymapApplied(profile.keymap));
-                    emit(&ev_tx, &wake, HidEvent::HfdFnKeymapApplied(profile.fn_keymap));
-                    emit(&ev_tx, &wake, HidEvent::HfdMagneticRtApplied(profile.magnetic_axis_rt));
-                    emit(&ev_tx, &wake, HidEvent::HfdDksApplied(profile.dks));
-                    emit(&ev_tx, &wake, HidEvent::HfdMacrosApplied(profile.macros));
+                    emit(
+                        &ev_tx,
+                        &wake,
+                        HidEvent::HfdFullProfileApplied {
+                            profile: Box::new(profile),
+                            failed_sections: Vec::new(),
+                        },
+                    );
                     continue;
                 };
                 let ps = conn_pkt_size(conn);
                 let fv = conn.frame_version;
+                let mut failed_sections: Vec<String> = Vec::new();
+
+                if send_hfd_checked(
+                    conn,
+                    &logger,
+                    hfd_cmd::SET_LED_EFFECT,
+                    &build_hfd_set_led_effect_packets(&profile.lighting, ps),
+                    fv,
+                )
+                .is_err()
+                {
+                    failed_sections.push("lighting".to_string());
+                }
+                if send_hfd_checked(
+                    conn,
+                    &logger,
+                    hfd_cmd::SET_KEY,
+                    &build_hfd_set_keymap_packets(&profile.keymap, false, ps),
+                    fv,
+                )
+                .is_err()
+                {
+                    failed_sections.push("keymap".to_string());
+                }
+                if send_hfd_checked(
+                    conn,
+                    &logger,
+                    hfd_cmd::SET_MAGNETIC_AXIS_RT,
+                    &build_hfd_set_magnetic_rt_packets(&profile.magnetic_axis_rt, rt_precision, ps),
+                    fv,
+                )
+                .is_err()
+                {
+                    failed_sections.push("rt".to_string());
+                }
+                if send_hfd_checked(
+                    conn,
+                    &logger,
+                    hfd_cmd::SET_GAME_MODE,
+                    &build_hfd_set_game_mode_packets(&profile.game_mode, ps),
+                    fv,
+                )
+                .is_err()
+                {
+                    failed_sections.push("game_mode".to_string());
+                }
+
+                let has_custom_leds = profile.lighting.mode == HFD_LED_CUSTOM_MODE
+                    || profile
+                        .custom_leds
+                        .iter()
+                        .any(|c| c.red != 0 || c.green != 0 || c.blue != 0);
+                if has_custom_leds
+                    && send_hfd_checked(
+                        conn,
+                        &logger,
+                        hfd_cmd::SET_CUSTOM_LED_DATA,
+                        &build_hfd_set_custom_led_packets(&profile.custom_leds, ps),
+                        fv,
+                    )
+                    .is_err()
+                {
+                    failed_sections.push("per_key_led".to_string());
+                }
+
+                if send_hfd_checked(
+                    conn,
+                    &logger,
+                    hfd_cmd::SET_FN_KEY,
+                    &build_hfd_set_keymap_packets(&profile.fn_keymap, true, ps),
+                    fv,
+                )
+                .is_err()
+                {
+                    failed_sections.push("fn_keymap".to_string());
+                }
+
+                if send_hfd_checked(
+                    conn,
+                    &logger,
+                    hfd_cmd::SET_MAGNETIC_AXIS_DKS_DATA,
+                    &build_hfd_set_dks_packets(&profile.dks, ps),
+                    fv,
+                )
+                .is_err()
+                {
+                    failed_sections.push("dks".to_string());
+                }
+
                 let usage = calculate_hfd_macro_usage_bytes(&profile.macros);
                 if macro_space_size > 0 && usage > macro_space_size as usize {
-                    emit(&ev_tx, &wake, HidEvent::Error {
-                        context: "profile".into(),
-                        message: format!("Macros exceed device macro storage ({usage} / {macro_space_size} bytes)."),
-                    });
-                    continue;
-                }
-                let res = send_hfd_checked(conn, &logger, hfd_cmd::SET_GAME_MODE, &build_hfd_set_game_mode_packets(&profile.game_mode, ps), fv)
-                    .and_then(|_| send_hfd_checked(conn, &logger, hfd_cmd::SET_LED_EFFECT, &build_hfd_set_led_effect_packets(&profile.lighting, ps), fv))
-                    .and_then(|_| send_hfd_checked(conn, &logger, hfd_cmd::SET_CUSTOM_LED_DATA, &build_hfd_set_custom_led_packets(&profile.custom_leds, ps), fv))
-                    .and_then(|_| send_hfd_checked(conn, &logger, hfd_cmd::SET_KEY, &build_hfd_set_keymap_packets(&profile.keymap, false, ps), fv))
-                    .and_then(|_| send_hfd_checked(conn, &logger, hfd_cmd::SET_FN_KEY, &build_hfd_set_keymap_packets(&profile.fn_keymap, true, ps), fv))
-                    .and_then(|_| send_hfd_checked(conn, &logger, hfd_cmd::SET_MAGNETIC_AXIS_RT, &build_hfd_set_magnetic_rt_packets(&profile.magnetic_axis_rt, rt_precision, ps), fv))
-                    .and_then(|_| send_hfd_checked(conn, &logger, hfd_cmd::SET_MAGNETIC_AXIS_DKS_DATA, &build_hfd_set_dks_packets(&profile.dks, ps), fv))
+                    failed_sections.push(format!("macros ({usage}/{macro_space_size}B)"));
+                } else {
+                    let enc = build_hfd_set_macro_packets(&profile.macros, ps);
+                    let macro_res = send_hfd_checked(
+                        conn,
+                        &logger,
+                        hfd_cmd::SET_MACRO,
+                        &enc.directory_packets,
+                        fv,
+                    )
                     .and_then(|_| {
-                        let enc = build_hfd_set_macro_packets(&profile.macros, ps);
-                        send_hfd_checked(conn, &logger, hfd_cmd::SET_MACRO, &enc.directory_packets, fv)?;
-                        if !enc.blob_packets.is_empty() {
-                            send_hfd_checked(conn, &logger, hfd_cmd::SET_MACRO, &enc.blob_packets, fv)?;
+                        if enc.blob_packets.is_empty() {
+                            Ok(())
+                        } else {
+                            send_hfd_checked(
+                                conn,
+                                &logger,
+                                hfd_cmd::SET_MACRO,
+                                &enc.blob_packets,
+                                fv,
+                            )
+                            .map(|_| ())
                         }
-                        Ok(())
                     });
-                match res {
-                    Ok(_) => {
-                        emit(&ev_tx, &wake, HidEvent::HfdGameModeApplied(profile.game_mode));
-                        emit(&ev_tx, &wake, HidEvent::HfdLedApplied(profile.lighting));
-                        emit(&ev_tx, &wake, HidEvent::HfdCustomLedsApplied(profile.custom_leds));
-                        emit(&ev_tx, &wake, HidEvent::HfdKeymapApplied(profile.keymap));
-                        emit(&ev_tx, &wake, HidEvent::HfdFnKeymapApplied(profile.fn_keymap));
-                        emit(&ev_tx, &wake, HidEvent::HfdMagneticRtApplied(profile.magnetic_axis_rt));
-                        emit(&ev_tx, &wake, HidEvent::HfdDksApplied(profile.dks));
-                        emit(&ev_tx, &wake, HidEvent::HfdMacrosApplied(profile.macros));
+                    if macro_res.is_err() {
+                        failed_sections.push("macros".to_string());
                     }
-                    Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "profile".into(), message: m }),
                 }
+
+                emit(
+                    &ev_tx,
+                    &wake,
+                    HidEvent::HfdFullProfileApplied {
+                        profile: Box::new(profile),
+                        failed_sections,
+                    },
+                );
             }
             HidCommand::HfdSwitchOnboardProfile(slot) => {
                 let Some(conn) = active.as_mut() else {
@@ -833,22 +938,34 @@ fn worker_loop(
             HidCommand::HfdStartCalibration { frame_version, .. } => {
                 let version = if frame_version == 1 { 2 } else { 1 };
                 let Some(conn) = active.as_ref() else {
+                    cal_active = true;
+                    sim_active = false;
                     emit(&ev_tx, &wake, HidEvent::HfdCalibrationStarted(version));
                     continue;
                 };
                 let ps = conn_pkt_size(conn);
+                if sim_active {
+                    let stop_sim = build_hfd_simulation_stop_packet(ps);
+                    let _ = run_hfd_tx(conn, &logger, hfd_cmd::SET_SIMULATION_TEST_OFF, &[stop_sim], 0, 1, 300, false, true, false, false);
+                    sim_active = false;
+                    thread::sleep(Duration::from_millis(40));
+                }
                 let (cmd, pkt) = if version == 2 {
                     (hfd_cmd::SET_CALIBRATION_ON_V2, build_hfd_calibration_start_v2_packet(ps))
                 } else {
                     (hfd_cmd::SET_CALIBRATION_ON, build_hfd_calibration_start_v1_packet(ps))
                 };
-                match run_hfd_tx(conn, &logger, cmd, &[pkt], 0, 3, 500, false, false, false, true) {
-                    Ok(Some(_)) => emit(&ev_tx, &wake, HidEvent::HfdCalibrationStarted(version)),
+                match run_hfd_tx(conn, &logger, cmd, &[pkt], 0, 3, 1000, false, false, false, true) {
+                    Ok(Some(_)) => {
+                        cal_active = true;
+                        emit(&ev_tx, &wake, HidEvent::HfdCalibrationStarted(version));
+                    }
                     Ok(None) => emit(&ev_tx, &wake, HidEvent::Error { context: "cal".into(), message: "Calibration start timed out.".into() }),
                     Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "cal".into(), message: m }),
                 }
             }
             HidCommand::HfdStopCalibration { frame_version } => {
+                cal_active = false;
                 let Some(conn) = active.as_ref() else {
                     emit(&ev_tx, &wake, HidEvent::HfdCalibrationStopped);
                     continue;
@@ -891,19 +1008,47 @@ fn worker_loop(
                     emit(&ev_tx, &wake, HidEvent::HfdCalibrationV2Samples(samples));
                 }
             }
-            HidCommand::HfdStartSimulation { frame_version: _ } => {
+            HidCommand::HfdStartSimulation { frame_version } => {
                 let Some(conn) = active.as_ref() else {
+                    sim_active = true;
+                    cal_active = false;
                     emit(&ev_tx, &wake, HidEvent::HfdSimulationStarted);
                     continue;
                 };
-                let pkt = build_hfd_simulation_start_packet(conn_pkt_size(conn));
-                match run_hfd_tx(conn, &logger, hfd_cmd::SET_SIMULATION_TEST_ON, &[pkt], 0, 3, 500, false, false, false, true) {
-                    Ok(Some(_)) => emit(&ev_tx, &wake, HidEvent::HfdSimulationStarted),
-                    Ok(None) => emit(&ev_tx, &wake, HidEvent::Error { context: "sim".into(), message: "Travel test start timed out.".into() }),
-                    Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "sim".into(), message: m }),
+                let ps = conn_pkt_size(conn);
+                if cal_active {
+                    let (stop_cmd, stop_pkt) = if frame_version == 1 {
+                        (hfd_cmd::SET_CALIBRATION_OFF_V2, build_hfd_calibration_stop_v2_packet(ps))
+                    } else {
+                        (hfd_cmd::SET_CALIBRATION_OFF, build_hfd_calibration_stop_v1_packet(ps))
+                    };
+                    let _ = run_hfd_tx(conn, &logger, stop_cmd, &[stop_pkt], 0, 1, 300, false, true, false, false);
+                    cal_active = false;
+                    thread::sleep(Duration::from_millis(40));
+                }
+                let pkt = build_hfd_simulation_start_packet(ps);
+                match run_hfd_tx(
+                    conn,
+                    &logger,
+                    hfd_cmd::SET_SIMULATION_TEST_ON,
+                    &[pkt],
+                    0,
+                    3,
+                    1000,
+                    false,
+                    false,
+                    false,
+                    true,
+                ) {
+                    Ok(Some(_)) => {
+                        sim_active = true;
+                        emit(&ev_tx, &wake, HidEvent::HfdSimulationStarted);
+                    }
+                    Ok(None) | Err(_) => emit(&ev_tx, &wake, HidEvent::HfdSimulationUnavailable),
                 }
             }
             HidCommand::HfdStopSimulation { frame_version: _ } => {
+                sim_active = false;
                 let Some(conn) = active.as_ref() else {
                     emit(&ev_tx, &wake, HidEvent::HfdSimulationStopped);
                     continue;
@@ -1330,7 +1475,7 @@ fn send_hfd_checked(
     let timeout = if frame_version == 1 || packets.len() > 8 {
         2000
     } else {
-        500
+        1000
     };
     let res = run_hfd_tx(
         conn, logger, cmd, packets, 0, 3, timeout, true, false, false, false,

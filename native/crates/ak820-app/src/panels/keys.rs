@@ -171,7 +171,7 @@ fn show_hfd_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
 
     two_columns(ui, 14.0, app, |ui, app| {
         card_frame().show(ui, |ui| {
-            let slot = app.keys_selected_slot.unwrap_or(29);
+            let slot = app.keys_selected_slot.unwrap_or(34);
             let slot_name = get_max_key_by_slot(slot).map(|k| k.label).unwrap_or("Key");
             ui.horizontal_wrapped(|ui| {
                 ui_icon(ui, Icon::Keyboard, 16.0, MUSTARD_INK);

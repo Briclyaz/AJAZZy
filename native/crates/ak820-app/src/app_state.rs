@@ -147,6 +147,12 @@ pub struct AppState {
     pub he_switch_idx: usize,
     pub he_demo_travel_mm: f64,
     pub he_cal_poll_at: Option<Instant>,
+    pub he_live_monitor: bool,
+    pub he_sim_requested: bool,
+    pub he_sim_unsupported: bool,
+    pub he_last_travel_at: Option<Instant>,
+    pub he_last_pressed_slot: Option<u8>,
+    pub he_monitor_slot: Option<u8>,
     pub hfd_battery_poll_at: Option<Instant>,
 
     // Keys / Macros sub-state
@@ -270,7 +276,7 @@ impl AppState {
             hfd_paint_color: [0x9D, 0x3D, 0xFF],
             hfd_perkey_selected: Vec::new(),
 
-            he_selected_keys: vec![29], // W default selected
+            he_selected_keys: vec![34], // W default selected (AK820 MAX HE slot 34)
             he_calibration: HfdCalibrationState::default(),
             he_subtab: HeSubTab::Actuation,
             he_adv_mode: HeAdvMode::Dks,
@@ -278,10 +284,16 @@ impl AppState {
             he_switch_idx: 0,
             he_demo_travel_mm: 0.0,
             he_cal_poll_at: None,
+            he_live_monitor: true,
+            he_sim_requested: false,
+            he_sim_unsupported: false,
+            he_last_travel_at: None,
+            he_last_pressed_slot: None,
+            he_monitor_slot: None,
             hfd_battery_poll_at: None,
 
             keys_layer_fn: false,
-            keys_selected_slot: Some(29), // W
+            keys_selected_slot: Some(34), // W
             selected_macro_idx: 0,
             macro_gen_text: String::new(),
             macro_gen_delay: 20,
@@ -401,6 +413,15 @@ impl AppState {
 
     pub fn set_tab(&mut self, next: TabId) {
         if self.tab != next {
+            if self.tab == TabId::He && next != TabId::He {
+                self.he_sim_requested = false;
+                if self.he_calibration.simulating && self.connected && self.is_hfd() {
+                    self.he_calibration.simulating = false;
+                    self.hid.send(HidCommand::HfdStopSimulation {
+                        frame_version: self.hfd_device_info.frame_version,
+                    });
+                }
+            }
             self.tab = next;
             self.tab_entered_at = Instant::now();
         }
@@ -466,6 +487,9 @@ impl AppState {
         self.device_info = None;
         self.he_calibration.active = false;
         self.he_calibration.simulating = false;
+        self.he_sim_requested = false;
+        self.he_sim_unsupported = false;
+        self.he_last_travel_at = None;
         self.hid.send(HidCommand::Disconnect);
     }
 
@@ -718,13 +742,19 @@ impl AppState {
         let now = Instant::now();
         self.toasts.retain(|t| t.expires_at > now);
 
-        // Keyboard input highlights + thock audio when window is focused
+        // Keyboard input highlights + dynamic HE key capture + thock audio when window is focused
+        let wants_kb = ctx.wants_keyboard_input();
         if ctx.input(|i| i.focused) {
             let currently_pressed = crate::panels::hid_keys::collect_pressed_hid_usages(ctx);
-            if self.key_sound {
-                for &code in &currently_pressed {
-                    if !self.pressed_hid_usages.contains(&code) {
+            for &code in &currently_pressed {
+                if !self.pressed_hid_usages.contains(&code) {
+                    if self.key_sound {
                         self.thock.play_thock();
+                    }
+                    if self.tab == TabId::He && !wants_kb {
+                        if let Some(k) = ak820_proto::ak820max_layout::get_max_key_by_hid_usage(code) {
+                            self.he_last_pressed_slot = Some(k.value);
+                        }
                     }
                 }
             }
@@ -746,11 +776,28 @@ impl AppState {
             }
         }
 
+        // Auto-start live key travel monitoring when viewing the Magnetic (HE) Actuation/Advanced subtabs
+        if self.connected
+            && self.is_hfd()
+            && self.tab == TabId::He
+            && self.he_subtab != HeSubTab::Calibration
+            && self.he_live_monitor
+            && !self.he_calibration.simulating
+            && !self.he_calibration.active
+            && !self.he_sim_requested
+            && !self.he_sim_unsupported
+        {
+            self.he_sim_requested = true;
+            self.hid.send(HidCommand::HfdStartSimulation {
+                frame_version: self.hfd_device_info.frame_version,
+            });
+        }
+
         // Calibration V2 periodic polling (150ms while calibration/test active)
         if self.connected
             && self.is_hfd()
-            && self.he_calibration.active
-            && self.he_calibration.version >= 2
+            && (self.he_calibration.active || self.he_calibration.simulating)
+            && (self.he_calibration.version >= 2 || self.hfd_device_info.frame_version >= 1)
         {
             let should_poll = self
                 .he_cal_poll_at
@@ -863,6 +910,11 @@ impl AppState {
                 self.device_info = Some(info.clone());
                 self.hfd_24g_disconnected = false;
                 self.hfd_sleep_label = None;
+                self.he_calibration.active = false;
+                self.he_calibration.simulating = false;
+                self.he_sim_requested = false;
+                self.he_sim_unsupported = false;
+                self.he_last_travel_at = None;
                 self.save_prefs();
 
                 self.notify(
@@ -893,6 +945,9 @@ impl AppState {
                 self.device_info = None;
                 self.he_calibration.active = false;
                 self.he_calibration.simulating = false;
+                self.he_sim_requested = false;
+                self.he_sim_unsupported = false;
+                self.he_last_travel_at = None;
                 if unplugged {
                     let msg = reason.unwrap_or_else(|| {
                         if self.lang == Lang::Ru {
@@ -1091,6 +1146,36 @@ impl AppState {
                     false,
                 );
             }
+            HidEvent::HfdFullProfileApplied {
+                profile,
+                failed_sections,
+            } => {
+                self.busy = None;
+                self.hfd_led_dirty_at = None;
+                self.hfd_game_mode_pending = 0;
+                self.he_profile = *profile;
+                self.save_current_he_profile();
+                if failed_sections.is_empty() {
+                    self.notify(
+                        if self.lang == Lang::Ru {
+                            format!("Профиль «{}» применён", self.he_profile.name)
+                        } else {
+                            format!("Profile \"{}\" applied", self.he_profile.name)
+                        },
+                        false,
+                    );
+                } else {
+                    let list = failed_sections.join(", ");
+                    self.notify(
+                        if self.lang == Lang::Ru {
+                            format!("Профиль применён частично\nНе ответили разделы: {list}")
+                        } else {
+                            format!("Profile partially applied\nUnacknowledged: {list}")
+                        },
+                        true,
+                    );
+                }
+            }
             HidEvent::HfdProfileSwitched(idx) => {
                 self.busy = None;
                 self.onboard_profile_idx = idx;
@@ -1118,6 +1203,8 @@ impl AppState {
             }
             HidEvent::HfdCalibrationStarted(ver) => {
                 self.he_calibration.active = true;
+                self.he_calibration.simulating = false;
+                self.he_sim_requested = false;
                 self.he_calibration.version = ver;
                 self.he_calibration.keys.clear();
                 self.he_cal_poll_at = Some(Instant::now());
@@ -1126,15 +1213,23 @@ impl AppState {
                 self.he_calibration.active = false;
             }
             HidEvent::HfdCalibrationV2Samples(samples) => {
+                self.he_last_travel_at = Some(Instant::now());
                 for s in samples {
                     self.he_calibration.keys.insert(s.slot, s);
                 }
             }
             HidEvent::HfdSimulationStarted => {
                 self.he_calibration.simulating = true;
+                self.he_calibration.active = false;
+                self.he_sim_unsupported = false;
             }
             HidEvent::HfdSimulationStopped => {
                 self.he_calibration.simulating = false;
+                self.he_sim_requested = false;
+            }
+            HidEvent::HfdSimulationUnavailable => {
+                self.he_calibration.simulating = false;
+                self.he_sim_unsupported = true;
             }
             HidEvent::HfdBatteryUpdated(pct) => {
                 self.hfd_device_info.battery_level = pct;
@@ -1172,6 +1267,16 @@ impl AppState {
                     self.hfd_24g_disconnected = false;
                 }
                 ak820_proto::hfd_protocol::HfdAsyncEvent::TravelReport(sample) => {
+                    self.he_last_travel_at = Some(Instant::now());
+                    let prev_stroke = self
+                        .he_calibration
+                        .keys
+                        .get(&sample.slot)
+                        .map(|s| s.key_stroke)
+                        .unwrap_or(0.0);
+                    if self.tab == TabId::He && sample.key_stroke > 0.12 && prev_stroke <= 0.12 {
+                        self.he_last_pressed_slot = Some(sample.slot);
+                    }
                     self.he_calibration.keys.insert(sample.slot, sample);
                 }
             },
