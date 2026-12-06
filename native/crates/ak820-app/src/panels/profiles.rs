@@ -5,9 +5,10 @@ use eframe::egui::{self, Color32};
 
 use crate::app_state::{make_evision_profile, AppState};
 use crate::icons::{ui_icon, Icon};
+use crate::panels::{card_heading, muted_note, text_semibold};
 use crate::theme::{
-    btn, card_frame, pill_badge_icon, sliding_segmented, subtle_card_frame, BtnKind, INK, INK_2,
-    INK_3, MUSTARD, MUSTARD_2, MUSTARD_INK,
+    btn, card_frame, pill_badge_icon, sliding_segmented, subtle_card_frame, BtnKind, INK,
+    MUSTARD, MUSTARD_2, MUSTARD_INK,
 };
 
 pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
@@ -22,11 +23,10 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
 fn show_hfd_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     card_frame().show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui_icon(ui, Icon::Layers, 15.0, MUSTARD_INK);
-            ui.label(
-                egui::RichText::new(if ru { "Слоты памяти клавиатуры (Onboard)" } else { "Onboard Flash Profile Slots" })
-                    .size(14.5)
-                    .strong(),
+            ui_icon(ui, Icon::Layers, 16.0, MUSTARD_INK);
+            card_heading(
+                ui,
+                if ru { "Слоты памяти клавиатуры (Onboard)" } else { "Onboard Flash Profile Slots" },
             );
             ui.add_space(10.0);
             let max_slots = app.hfd_device_info.max_profile.unwrap_or(4).clamp(1, 4) as usize;
@@ -55,64 +55,62 @@ fn show_hfd_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     card_frame().show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui_icon(ui, Icon::Layers, 16.0, INK);
-            ui.label(
-                egui::RichText::new(format!(
+            card_heading(
+                ui,
+                &format!(
                     "{} ({})",
                     if ru { "Сохранённые HE профили" } else { "Saved HE Profiles" },
                     format_profile_count(app.lang, app.he_profiles.len())
-                ))
-                .size(15.0)
-                .strong(),
+                ),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if btn(ui, Some(Icon::Download), if ru { "Экспорт AJAZZ JSON" } else { "Export Official JSON" }, BtnKind::Outline, 32.0).clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("AJAZZ Profile JSON", &["json"])
-                        .set_file_name(format!("keyboard_{}.json", app.he_profile.name.to_lowercase()))
-                        .save_file()
-                    {
-                        match app.store.export_official_json(&app.he_profile) {
-                            Ok(json) => {
-                                if let Err(e) = std::fs::write(&path, json) {
-                                    app.notify(format!("Export failed: {e}"), true);
-                                } else {
-                                    app.notify(if ru { "Бэкап экспортирован" } else { "Backup exported" }, false);
-                                }
-                            }
-                            Err(e) => app.notify(e, true),
-                        }
-                    }
-                }
-                if btn(ui, Some(Icon::Upload), if ru { "Импорт JSON" } else { "Import Official JSON" }, BtnKind::Primary, 32.0).clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("JSON Files", &["json"])
-                        .pick_file()
-                    {
-                        match std::fs::read_to_string(&path) {
-                            Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
-                                Ok(val) => match app.store.import_official_json(&val) {
-                                    Ok(imported) => {
-                                        app.store.set_active_he_name(Some(&imported.name));
-                                        app.he_profile = imported.clone();
-                                        app.he_profiles = app.store.add_he_profile(imported.clone());
-                                        if app.connected {
-                                            app.hid.send(HidCommand::HfdLoadFullProfile {
-                                                profile: imported,
-                                                rt_precision: app.hfd_device_info.rt_precision,
-                                                macro_space_size: app.hfd_device_info.macro_space_size,
-                                            });
-                                        }
-                                        app.notify(if ru { "Профиль импортирован" } else { "Official JSON imported" }, false);
+            ui.add_space(6.0);
+            if btn(ui, Some(Icon::Upload), if ru { "Импорт JSON" } else { "Import Official JSON" }, BtnKind::Primary, 32.0).clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("JSON Files", &["json"])
+                    .pick_file()
+                {
+                    match std::fs::read_to_string(&path) {
+                        Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
+                            Ok(val) => match app.store.import_official_json(&val) {
+                                Ok(imported) => {
+                                    app.store.set_active_he_name(Some(&imported.name));
+                                    app.he_profile = imported.clone();
+                                    app.he_profiles = app.store.add_he_profile(imported.clone());
+                                    if app.connected {
+                                        app.hid.send(HidCommand::HfdLoadFullProfile {
+                                            profile: imported,
+                                            rt_precision: app.hfd_device_info.rt_precision,
+                                            macro_space_size: app.hfd_device_info.macro_space_size,
+                                        });
                                     }
-                                    Err(e) => app.notify(format!("Import error: {e}"), true),
-                                },
-                                Err(e) => app.notify(format!("JSON parse error: {e}"), true),
+                                    app.notify(if ru { "Профиль импортирован" } else { "Official JSON imported" }, false);
+                                }
+                                Err(e) => app.notify(format!("Import error: {e}"), true),
                             },
-                            Err(e) => app.notify(format!("Read error: {e}"), true),
-                        }
+                            Err(e) => app.notify(format!("JSON parse error: {e}"), true),
+                        },
+                        Err(e) => app.notify(format!("Read error: {e}"), true),
                     }
                 }
-            });
+            }
+            if btn(ui, Some(Icon::Download), if ru { "Экспорт AJAZZ JSON" } else { "Export Official JSON" }, BtnKind::Outline, 32.0).clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("AJAZZ Profile JSON", &["json"])
+                    .set_file_name(format!("keyboard_{}.json", app.he_profile.name.to_lowercase()))
+                    .save_file()
+                {
+                    match app.store.export_official_json(&app.he_profile) {
+                        Ok(json) => {
+                            if let Err(e) = std::fs::write(&path, json) {
+                                app.notify(format!("Export failed: {e}"), true);
+                            } else {
+                                app.notify(if ru { "Бэкап экспортирован" } else { "Backup exported" }, false);
+                            }
+                        }
+                        Err(e) => app.notify(e, true),
+                    }
+                }
+            }
         });
 
         ui.add_space(10.0);
@@ -149,52 +147,49 @@ fn show_hfd_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
         for (idx, prof) in app.he_profiles.iter().enumerate() {
             let is_active = prof.name == app.he_profile.name;
             subtle_card_frame().show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let chip_col = Color32::from_rgb(prof.lighting.red, prof.lighting.green, prof.lighting.blue);
                     let (sw_r, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
                     ui.painter().rect_filled(sw_r, egui::CornerRadius::same(5), chip_col);
                     ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(&prof.name).size(14.0).strong().color(INK));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(text_semibold(&prof.name, 14.0).color(INK));
                             if is_active {
                                 pill_badge_icon(ui, Some(Icon::Check), if ru { "Активный" } else { "Active" }, MUSTARD_2, MUSTARD_INK, MUSTARD);
                             }
                         });
-                        ui.label(
-                            egui::RichText::new(format!(
+                        muted_note(
+                            ui,
+                            &format!(
                                 "LED #{} • {} key remaps • {} macros • DKS {} • {} Hz",
                                 prof.lighting.mode,
                                 prof.keymap.len(),
                                 prof.macros.len(),
                                 prof.dks.iter().filter(|d| d.key_slot.is_some()).count(),
                                 ak820_proto::hfd_protocol::hfd_report_rate_to_hz(prof.game_mode.report_rate)
-                            ))
-                            .size(11.5)
-                            .color(INK_2),
+                            ),
                         );
                     });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if app.he_profiles.len() > 1 && btn(ui, Some(Icon::Trash), if ru { "Удалить" } else { "Delete" }, BtnKind::Danger, 32.0).clicked() {
-                            del_name = Some(prof.name.clone());
-                        }
-                        if btn(
-                            ui,
-                            Some(Icon::Play),
-                            if app.connected {
-                                if ru { "Загрузить и применить" } else { "Load & Apply" }
-                            } else if ru {
-                                "Выбрать"
-                            } else {
-                                "Load"
-                            },
-                            BtnKind::Primary,
-                            32.0,
-                        )
-                        .clicked()
-                        {
-                            load_idx = Some(idx);
-                        }
-                    });
+                    if btn(
+                        ui,
+                        Some(Icon::Play),
+                        if app.connected {
+                            if ru { "Загрузить и применить" } else { "Load & Apply" }
+                        } else if ru {
+                            "Выбрать"
+                        } else {
+                            "Load"
+                        },
+                        BtnKind::Primary,
+                        32.0,
+                    )
+                    .clicked()
+                    {
+                        load_idx = Some(idx);
+                    }
+                    if app.he_profiles.len() > 1 && btn(ui, Some(Icon::Trash), if ru { "Удалить" } else { "Delete" }, BtnKind::Danger, 32.0).clicked() {
+                        del_name = Some(prof.name.clone());
+                    }
                 });
             });
             ui.add_space(4.0);
@@ -223,42 +218,40 @@ fn show_evision_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     card_frame().show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui_icon(ui, Icon::Layers, 16.0, INK);
-            ui.label(
-                egui::RichText::new(format!(
+            card_heading(
+                ui,
+                &format!(
                     "{} ({})",
                     if ru { "Профили подсветки" } else { "Lighting Profiles" },
                     format_profile_count(app.lang, app.ev_profiles.len())
-                ))
-                .size(15.0)
-                .strong(),
+                ),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if btn(ui, Some(Icon::Download), if ru { "Экспорт JSON" } else { "Export JSON" }, BtnKind::Outline, 32.0).clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("JSON", &["json"])
-                        .set_file_name("ak820-profiles.json")
-                        .save_file()
-                    {
-                        if let Ok(raw) = serde_json::to_string_pretty(&app.ev_profiles) {
-                            let _ = std::fs::write(path, raw);
-                        }
-                    }
-                }
-                if btn(ui, Some(Icon::Upload), if ru { "Импорт JSON" } else { "Import JSON" }, BtnKind::Outline, 32.0).clicked() {
-                    if let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
-                        if let Ok(raw) = std::fs::read_to_string(path) {
-                            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                                let imported = ak820_proto::protocol::clean_profiles(&val);
-                                if !imported.is_empty() {
-                                    app.ev_profiles = imported;
-                                    app.store.save_profiles(&app.ev_profiles);
-                                    app.notify(if ru { "Профили импортированы" } else { "Profiles imported" }, false);
-                                }
+            ui.add_space(6.0);
+            if btn(ui, Some(Icon::Upload), if ru { "Импорт JSON" } else { "Import JSON" }, BtnKind::Outline, 32.0).clicked() {
+                if let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
+                    if let Ok(raw) = std::fs::read_to_string(path) {
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                            let imported = ak820_proto::protocol::clean_profiles(&val);
+                            if !imported.is_empty() {
+                                app.ev_profiles = imported;
+                                app.store.save_profiles(&app.ev_profiles);
+                                app.notify(if ru { "Профили импортированы" } else { "Profiles imported" }, false);
                             }
                         }
                     }
                 }
-            });
+            }
+            if btn(ui, Some(Icon::Download), if ru { "Экспорт JSON" } else { "Export JSON" }, BtnKind::Outline, 32.0).clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("JSON", &["json"])
+                    .set_file_name("ak820-profiles.json")
+                    .save_file()
+                {
+                    if let Ok(raw) = serde_json::to_string_pretty(&app.ev_profiles) {
+                        let _ = std::fs::write(path, raw);
+                    }
+                }
+            }
         });
 
         ui.add_space(8.0);
@@ -285,24 +278,18 @@ fn show_evision_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
         let mut delete_name = None;
         for prof in &app.ev_profiles {
             subtle_card_frame().show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let swatch = Color32::from_rgb(prof.r, prof.g, prof.b);
                     let (sw_rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
                     ui.painter().rect_filled(sw_rect, egui::CornerRadius::same(5), swatch);
-                    ui.label(egui::RichText::new(&prof.name).strong());
-                    ui.label(
-                        egui::RichText::new(format!("Mode {} • Br {}", prof.mode, prof.brightness))
-                            .size(12.0)
-                            .color(INK_3),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if btn(ui, Some(Icon::Trash), if ru { "Удалить" } else { "Delete" }, BtnKind::Danger, 30.0).clicked() {
-                            delete_name = Some(prof.name.clone());
-                        }
-                        if btn(ui, Some(Icon::Play), if ru { "Применить" } else { "Apply" }, BtnKind::Outline, 30.0).clicked() {
-                            apply_prof = Some(prof.clone());
-                        }
-                    });
+                    ui.label(text_semibold(&prof.name, 14.0).color(INK));
+                    muted_note(ui, &format!("Mode {} • Br {}", prof.mode, prof.brightness));
+                    if btn(ui, Some(Icon::Play), if ru { "Применить" } else { "Apply" }, BtnKind::Outline, 30.0).clicked() {
+                        apply_prof = Some(prof.clone());
+                    }
+                    if btn(ui, Some(Icon::Trash), if ru { "Удалить" } else { "Delete" }, BtnKind::Danger, 30.0).clicked() {
+                        delete_name = Some(prof.name.clone());
+                    }
                 });
             });
             ui.add_space(4.0);

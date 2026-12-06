@@ -64,6 +64,7 @@ pub struct AppState {
     pub scan_choices: Vec<HidGroupChoice>,
     pub scanning: bool,
     pub busy: Option<String>,
+    pub startup_auto_connect_pending: bool,
 
     pub connected: bool,
     pub demo_mode: bool,
@@ -109,6 +110,7 @@ pub struct AppState {
     pub hfd_sleep_label: Option<&'static str>,
     pub hfd_24g_disconnected: bool,
     pub hfd_led_dirty_at: Option<Instant>,
+    pub hfd_game_mode_pending: u32,
     pub hfd_paint_color: [u8; 3],
     pub hfd_perkey_selected: Vec<u8>,
 
@@ -187,6 +189,7 @@ impl AppState {
             scan_choices: Vec::new(),
             scanning: false,
             busy: None,
+            startup_auto_connect_pending: true,
 
             connected: false,
             demo_mode: false,
@@ -234,6 +237,7 @@ impl AppState {
             hfd_sleep_label: None,
             hfd_24g_disconnected: false,
             hfd_led_dirty_at: None,
+            hfd_game_mode_pending: 0,
             hfd_paint_color: [0x9D, 0x3D, 0xFF],
             hfd_perkey_selected: Vec::new(),
 
@@ -318,6 +322,14 @@ impl AppState {
         } else {
             Duration::from_secs(5)
         };
+        if let Some(existing) = self
+            .toasts
+            .iter_mut()
+            .find(|t| t.title == title && t.detail == detail && t.is_error == is_error)
+        {
+            existing.expires_at = now + duration;
+            return;
+        }
         let id = self.next_toast_id;
         self.next_toast_id += 1;
         self.toasts.push(ToastItem {
@@ -461,6 +473,15 @@ impl AppState {
                 .send(HidCommand::HfdApplyLedEffect(self.he_profile.lighting.clone()));
         }
         self.save_current_he_profile();
+    }
+
+    pub fn apply_hfd_game_mode(&mut self) {
+        self.save_current_he_profile();
+        if self.connected && self.is_hfd() {
+            self.hfd_game_mode_pending = self.hfd_game_mode_pending.saturating_add(1);
+            self.hid
+                .send(HidCommand::HfdApplyGameMode(self.he_profile.game_mode.clone()));
+        }
     }
 
     pub fn build_lighting_sim(&self) -> LightingSimParams {
@@ -715,8 +736,16 @@ impl AppState {
     fn handle_hid_event(&mut self, ev: HidEvent) {
         match ev {
             HidEvent::Scanned(choices) => {
+                let should_auto_connect = self.startup_auto_connect_pending
+                    && !self.connected
+                    && !self.demo_mode
+                    && !choices.is_empty();
+                self.startup_auto_connect_pending = false;
                 self.scan_choices = choices;
                 self.scanning = false;
+                if should_auto_connect {
+                    self.auto_connect();
+                }
             }
             HidEvent::Connected { info, family } => {
                 self.busy = None;
@@ -728,28 +757,18 @@ impl AppState {
                 self.hfd_sleep_label = None;
                 self.save_prefs();
 
-                if family == ProtocolFamilyResolved::Hfd {
-                    self.notify(
-                        if self.lang == Lang::Ru {
-                            format!("Подключено: {}", info.product_name)
-                        } else {
-                            format!("Connected: {}", info.product_name)
-                        },
-                        false,
-                    );
-                    self.hid.send(HidCommand::HfdRefreshAll);
-                } else {
+                self.notify(
+                    if self.lang == Lang::Ru {
+                        format!("Подключено: {}", info.product_name)
+                    } else {
+                        format!("Connected: {}", info.product_name)
+                    },
+                    false,
+                );
+                if family != ProtocolFamilyResolved::Hfd {
                     if self.tab == TabId::He {
                         self.tab = TabId::Lighting;
                     }
-                    self.notify(
-                        if self.lang == Lang::Ru {
-                            format!("Подключено: {}", info.product_name)
-                        } else {
-                            format!("Connected: {}", info.product_name)
-                        },
-                        false,
-                    );
                     self.hid.send(HidCommand::ReadEvisionOptions {
                         family,
                         report_id_mode: self.settings.report_id_mode,
@@ -885,8 +904,11 @@ impl AppState {
             }
             HidEvent::HfdGameModeApplied(gm) => {
                 self.busy = None;
-                self.he_profile.game_mode = gm;
-                self.save_current_he_profile();
+                self.hfd_game_mode_pending = self.hfd_game_mode_pending.saturating_sub(1);
+                if self.hfd_game_mode_pending == 0 {
+                    self.he_profile.game_mode = gm;
+                    self.save_current_he_profile();
+                }
                 self.notify(
                     if self.lang == Lang::Ru {
                         "Игровые настройки сохранены"

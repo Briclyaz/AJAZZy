@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use ak820_proto::ak820max_layout::{Ak820MaxKeyDef, KeyTone, AK820MAX_KEY_LAYOUT};
 use eframe::egui::{
-    self, Color32, CornerRadius, CursorIcon, FontId, Galley, Mesh, Modifiers, Pos2, Rect, Sense,
-    Shape, Stroke, StrokeKind, Vec2,
+    self, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Galley, Mesh, Modifiers, Pos2,
+    Rect, Sense, Shape, Stroke, StrokeKind, Vec2,
 };
 
 use crate::color_picker::hsv_to_rgb;
@@ -109,12 +109,70 @@ pub struct BoardOutput {
     pub knob_clicked: bool,
 }
 
+#[inline]
+fn snap_font_size(sz: f32) -> f32 {
+    (sz * 2.0).round() * 0.5
+}
+
+#[inline]
+fn snap_pos(pos: Pos2, ppp: f32) -> Pos2 {
+    let p = ppp.max(1.0);
+    Pos2::new((pos.x * p).round() / p, (pos.y * p).round() / p)
+}
+
+#[inline]
+fn font_semibold(sz: f32) -> FontId {
+    FontId::new(sz, FontFamily::Name("semibold".into()))
+}
+
+fn layout_fit_no_wrap(
+    fonts: &eframe::epaint::Fonts,
+    text: &str,
+    family: FontFamily,
+    target_sz: f32,
+    min_sz: f32,
+    max_w: f32,
+    max_h: f32,
+) -> Arc<Galley> {
+    let mut sz = snap_font_size(target_sz);
+    let mut g = fonts.layout_no_wrap(
+        text.to_owned(),
+        FontId::new(sz, family.clone()),
+        Color32::PLACEHOLDER,
+    );
+    let g_sz = g.size();
+    let ratio_w = if g_sz.x > max_w && g_sz.x > 0.0 {
+        max_w / g_sz.x
+    } else {
+        1.0
+    };
+    let ratio_h = if max_h > 0.0 && g_sz.y > max_h && g_sz.y > 0.0 {
+        max_h / g_sz.y
+    } else {
+        1.0
+    };
+    let ratio = ratio_w.min(ratio_h);
+    if ratio < 0.99 {
+        let fitted = snap_font_size((sz * ratio * 0.96).max(min_sz));
+        if (fitted - sz).abs() > 0.01 {
+            sz = fitted;
+            g = fonts.layout_no_wrap(
+                text.to_owned(),
+                FontId::new(sz, family),
+                Color32::PLACEHOLDER,
+            );
+        }
+    }
+    g
+}
+
 #[derive(Clone)]
 struct BoardAnimCache {
     scale_q: i32,
+    ppp_q: i32,
     legend_galleys: Vec<Option<Arc<Galley>>>,
     shifted_galleys: Vec<Option<Arc<Galley>>>,
-    extra_galleys: HashMap<(u8, String), Arc<Galley>>,
+    extra_galleys: HashMap<(u8, u16, String), Arc<Galley>>,
     press_v: [f32; NUM_KEYS],
     hover_v: [f32; NUM_KEYS],
     last_press_t: [f32; NUM_KEYS],
@@ -135,6 +193,7 @@ impl BoardAnimCache {
     fn new() -> Self {
         Self {
             scale_q: -1,
+            ppp_q: -1,
             legend_galleys: vec![None; NUM_KEYS],
             shifted_galleys: vec![None; NUM_KEYS],
             extra_galleys: HashMap::new(),
@@ -151,46 +210,110 @@ impl BoardAnimCache {
 
     fn ensure_galleys(&mut self, ctx: &egui::Context, scale: f32) {
         let q = (scale * 200.0).round() as i32;
-        if self.scale_q == q && self.legend_galleys.len() == NUM_KEYS {
+        let ppp_q = (ctx.pixels_per_point() * 100.0).round() as i32;
+        if self.scale_q == q && self.ppp_q == ppp_q && self.legend_galleys.len() == NUM_KEYS {
             return;
         }
         self.scale_q = q;
+        self.ppp_q = ppp_q;
         self.extra_galleys.clear();
         self.legend_galleys.resize(NUM_KEYS, None);
         self.shifted_galleys.resize(NUM_KEYS, None);
+
+        let semibold: FontFamily = FontFamily::Name("semibold".into());
+        let fit_min = if scale < 0.85 { 5.5 } else { 7.0 };
+        let sh_fit_min = if scale < 0.85 { 5.0 } else { 6.5 };
 
         ctx.fonts(|fonts| {
             for (idx, k) in AK820MAX_KEY_LAYOUT.iter().enumerate() {
                 let txt = short_legend(k);
                 if txt.is_empty() {
                     self.legend_galleys[idx] = None;
-                } else {
-                    let font_sz = if txt.len() >= 6 {
-                        (6.0 * scale).clamp(6.0, 11.2)
-                    } else if txt.len() >= 4 {
-                        (6.5 * scale).clamp(6.5, 12.2)
-                    } else {
-                        (7.8 * scale).clamp(7.0, 14.5)
-                    };
-                    let g = fonts.layout_no_wrap(
-                        txt.to_owned(),
-                        FontId::proportional(font_sz),
-                        Color32::PLACEHOLDER,
-                    );
-                    self.legend_galleys[idx] = Some(g);
+                    self.shifted_galleys[idx] = None;
+                    continue;
                 }
 
-                if let Some(sh) = shifted_legend(k.label) {
-                    let sh_sz = (6.3 * scale).clamp(5.8, 11.5);
-                    let sg = fonts.layout_no_wrap(
-                        sh.to_owned(),
-                        FontId::proportional(sh_sz),
-                        Color32::PLACEHOLDER,
-                    );
-                    self.shifted_galleys[idx] = Some(sg);
+                let top_w = ((k.w - 2.0).max(8.0) - 4.2) * scale;
+                let top_h = ((k.h - 2.0).max(8.0) - 4.5) * scale;
+                let max_w = (top_w - (2.4 * scale).max(1.5) - (1.4 * scale).max(1.0)).max(6.0);
+                let max_h = (top_h - (1.6 * scale).max(1.0)).max(6.0);
+
+                let char_len = txt.chars().count();
+                let is_arrow = matches!(k.label, "Up" | "Down" | "Left" | "Right");
+                let target_sz = if is_arrow {
+                    (9.4 * scale).clamp(8.5, 16.0)
+                } else if char_len == 1 {
+                    (8.6 * scale).clamp(8.0, 15.0)
+                } else if char_len <= 3 || k.w >= 33.0 {
+                    (7.6 * scale).clamp(7.5, 13.0)
                 } else {
-                    self.shifted_galleys[idx] = None;
+                    (7.0 * scale).clamp(7.5, 11.8)
+                };
+
+                if !is_arrow {
+                    if let Some(sh) = shifted_legend(k.label) {
+                        let gap = (1.4 * scale).max(1.0);
+                        let mut main_sz = snap_font_size(target_sz);
+                        let mut sh_sz = snap_font_size((7.0 * scale).clamp(7.0, 12.0));
+                        let mut g = fonts.layout_no_wrap(
+                            txt.to_owned(),
+                            FontId::new(main_sz, semibold.clone()),
+                            Color32::PLACEHOLDER,
+                        );
+                        let mut sg = fonts.layout_no_wrap(
+                            sh.to_owned(),
+                            FontId::new(sh_sz, semibold.clone()),
+                            Color32::PLACEHOLDER,
+                        );
+                        let total_w = g.size().x + gap + sg.size().x;
+                        let max_pair_h = g.size().y.max(sg.size().y);
+                        let ratio_w = if total_w > max_w && total_w > 0.0 {
+                            max_w / total_w
+                        } else {
+                            1.0
+                        };
+                        let ratio_h = if max_pair_h > max_h && max_pair_h > 0.0 {
+                            max_h / max_pair_h
+                        } else {
+                            1.0
+                        };
+                        let ratio = ratio_w.min(ratio_h);
+                        if ratio < 0.99 {
+                            main_sz = snap_font_size((main_sz * ratio * 0.95).max(fit_min));
+                            sh_sz = snap_font_size((sh_sz * ratio * 0.95).max(sh_fit_min));
+                            g = fonts.layout_no_wrap(
+                                txt.to_owned(),
+                                FontId::new(main_sz, semibold.clone()),
+                                Color32::PLACEHOLDER,
+                            );
+                            sg = fonts.layout_no_wrap(
+                                sh.to_owned(),
+                                FontId::new(sh_sz, semibold.clone()),
+                                Color32::PLACEHOLDER,
+                            );
+                        }
+                        self.legend_galleys[idx] = Some(g);
+                        self.shifted_galleys[idx] = Some(sg);
+                        continue;
+                    }
                 }
+
+                let arrow_max_w = if is_arrow {
+                    (top_w - (1.5 * scale).max(1.0)).max(6.0)
+                } else {
+                    max_w
+                };
+                let g = layout_fit_no_wrap(
+                    fonts,
+                    txt,
+                    semibold.clone(),
+                    target_sz,
+                    fit_min,
+                    arrow_max_w,
+                    max_h,
+                );
+                self.legend_galleys[idx] = Some(g);
+                self.shifted_galleys[idx] = None;
             }
         });
     }
@@ -202,17 +325,47 @@ impl BoardAnimCache {
         text: &str,
         font: FontId,
     ) -> Arc<Galley> {
-        // Fast path check without allocation if tiny, or simple lookup
+        let sz_q = (font.size * 2.0).round() as u16;
         if let Some((_, g)) = self
             .extra_galleys
             .iter()
-            .find(|((k, s), _)| *k == kind && s == text)
+            .find(|((k, s_q, s), _)| *k == kind && *s_q == sz_q && s == text)
         {
             return Arc::clone(g);
         }
         let g = ctx.fonts(|fonts| fonts.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER));
         self.extra_galleys
-            .insert((kind, text.to_owned()), Arc::clone(&g));
+            .insert((kind, sz_q, text.to_owned()), Arc::clone(&g));
+        g
+    }
+
+    fn get_or_layout_extra_fit(
+        &mut self,
+        ctx: &egui::Context,
+        kind: u8,
+        text: &str,
+        family: FontFamily,
+        target_sz: f32,
+        min_sz: f32,
+        max_w: f32,
+        max_h: f32,
+    ) -> Arc<Galley> {
+        // Bucket key by max_w (in 1pt steps) + target_sz so different key widths cache cleanly
+        let w_bucket = (max_w.round().clamp(1.0, 500.0) as u16)
+            .saturating_mul(100)
+            .saturating_add((snap_font_size(target_sz) * 2.0).round() as u16);
+        if let Some((_, g)) = self
+            .extra_galleys
+            .iter()
+            .find(|((k, b_q, s), _)| *k == kind && *b_q == w_bucket && s == text)
+        {
+            return Arc::clone(g);
+        }
+        let g = ctx.fonts(|fonts| {
+            layout_fit_no_wrap(fonts, text, family, target_sz, min_sz, max_w, max_h)
+        });
+        self.extra_galleys
+            .insert((kind, w_bucket, text.to_owned()), Arc::clone(&g));
         g
     }
 }
@@ -833,8 +986,9 @@ pub fn show_board(
     let v_w = 494.0;
     let v_h = 204.0;
 
-    let avail_w = ui.available_width().clamp(220.0, 960.0);
-    let scale = (avail_w / v_w).clamp(0.45, 2.1);
+    let avail_w = ui.available_width().clamp(220.0, 940.0);
+    let max_h = (ui.ctx().screen_rect().height() * 0.40).clamp(140.0, 360.0);
+    let scale = (avail_w / v_w).min(max_h / v_h).clamp(0.42, 1.95);
     let board_size = Vec2::new(v_w * scale, v_h * scale);
 
     let (board_rect, board_resp) = ui.allocate_exact_size(
@@ -857,6 +1011,7 @@ pub fn show_board(
     };
 
     let painter = ui.painter();
+    let ppp = ui.ctx().pixels_per_point();
     let (time_sec, dt_sec, mods, pointer_pos, is_focused, is_minimized) = ui.input(|i| {
         (
             i.time as f32,
@@ -955,13 +1110,16 @@ pub fn show_board(
         Stroke::new(1.0_f32, Color32::from_white_alpha(24)),
     );
     if state.model == BoardVisualModel::Ak820MaxUltraHe {
-        painter.text(
-            to_screen(102.0, 208.5),
-            egui::Align2::LEFT_CENTER,
+        let bezel_sz = snap_font_size((6.8 * scale).clamp(7.5, 11.5).min((8.5 * scale).max(6.0)));
+        let bezel_g = cache.get_or_layout_extra(
+            ui.ctx(),
+            3,
             "A J A Z Z",
-            FontId::proportional((6.4 * scale).max(6.5)),
-            Color32::from_rgb(0x6E, 0x72, 0x7D),
+            font_semibold(bezel_sz),
         );
+        let anchor = to_screen(102.0, 208.5);
+        let pos = snap_pos(Pos2::new(anchor.x, anchor.y - bezel_g.size().y * 0.5), ppp);
+        painter.galley(pos, bezel_g, Color32::from_rgb(0x88, 0x8D, 0x99));
     }
 
     let sep_y = to_screen(100.0, 49.0).y;
@@ -1293,18 +1451,21 @@ pub fn show_board(
         // Cached OEM top-left aligned legend + shifted glyph beside it (matching Screenshot 1)
         if let Some(galley) = &cache.legend_galleys[ov.idx] {
             let is_arrow = matches!(k.label, "Up" | "Down" | "Left" | "Right");
-            let pos = if is_arrow {
-                let g_sz = galley.size();
-                Pos2::new(
-                    ov.top_rect.center().x - g_sz.x * 0.5,
-                    ov.top_rect.center().y - g_sz.y * 0.5,
-                )
-            } else {
-                Pos2::new(
-                    ov.top_rect.left() + 2.8 * scale,
-                    ov.top_rect.top() + 1.8 * scale,
-                )
-            };
+            let pos = snap_pos(
+                if is_arrow {
+                    let g_sz = galley.size();
+                    Pos2::new(
+                        ov.top_rect.center().x - g_sz.x * 0.5,
+                        ov.top_rect.center().y - g_sz.y * 0.5,
+                    )
+                } else {
+                    Pos2::new(
+                        ov.top_rect.left() + (2.4 * scale).max(1.5),
+                        ov.top_rect.top() + (1.6 * scale).max(1.0),
+                    )
+                },
+                ppp,
+            );
             painter.galley(pos, Arc::clone(galley), ov.cap_legend);
 
             if !is_arrow && sub_text.is_none() {
@@ -1313,11 +1474,13 @@ pub fn show_board(
                         ov.cap_legend.r(),
                         ov.cap_legend.g(),
                         ov.cap_legend.b(),
-                        155,
+                        190,
                     );
-                    let sh_pos = Pos2::new(
-                        pos.x + galley.size().x + 1.6 * scale,
-                        pos.y + 0.6 * scale,
+                    let gap = (1.4 * scale).max(1.0);
+                    let dy_align = ((galley.size().y - sh_galley.size().y) * 0.35).max(0.0);
+                    let sh_pos = snap_pos(
+                        Pos2::new(pos.x + galley.size().x + gap, pos.y + dy_align),
+                        ppp,
                     );
                     painter.galley(sh_pos, Arc::clone(sh_galley), sh_col);
                 }
@@ -1325,43 +1488,78 @@ pub fn show_board(
         }
 
         if let Some(sub) = sub_text {
-            let sub_col = if matches!(state.model, BoardVisualModel::Ak820MaxUltraHe)
-                && (0.299 * ov.cap_top.r() as f32 + 0.587 * ov.cap_top.g() as f32) > 150.0
-            {
-                Color32::from_rgb(0x28, 0x1A, 0x18)
-            } else if k.tone == KeyTone::Mod && state.model == BoardVisualModel::Ak820Classic {
-                Color32::from_rgb(0xEE, 0xF2, 0xF7)
+            let cap_lum = 0.299 * ov.cap_top.r() as f32
+                + 0.587 * ov.cap_top.g() as f32
+                + 0.114 * ov.cap_top.b() as f32;
+            let sub_col = if cap_lum > 140.0 {
+                Color32::from_rgb(0x24, 0x1D, 0x16)
+            } else if cap_lum > 88.0 {
+                Color32::from_rgb(0xF4, 0xF6, 0xFA)
             } else {
-                MUSTARD
+                Color32::from_rgb(0xF5, 0xC8, 0x32)
             };
-            let g = cache.get_or_layout_extra(
+            let cal_reserve = if state.calibrated_ids.is_some() {
+                7.2 * scale
+            } else {
+                2.0 * scale
+            };
+            let max_sub_w = (ov.top_rect.width() - (3.2 * scale).max(2.0) - cal_reserve).max(6.0);
+            let max_sub_h = (ov.top_rect.height() * 0.52).max(5.5);
+            let sub_target = (6.6 * scale).clamp(7.5, 11.5);
+            let sub_min = if scale < 0.85 { 5.2 } else { 6.5 };
+            let g = cache.get_or_layout_extra_fit(
                 ui.ctx(),
                 1,
                 sub,
-                FontId::monospace((6.2 * scale).clamp(6.0, 11.0)),
+                FontFamily::Name("mono_bold".into()),
+                sub_target,
+                sub_min,
+                max_sub_w,
+                max_sub_h,
             );
-            let pos = Pos2::new(
-                ov.top_rect.right() - 2.5 * scale - g.size().x,
-                ov.top_rect.bottom() - 4.2 * scale - g.size().y * 0.5,
+            let pos = snap_pos(
+                Pos2::new(
+                    (ov.top_rect.right() - (2.2 * scale).max(1.5) - g.size().x)
+                        .max(ov.top_rect.left() + (1.5 * scale).max(1.0)),
+                    ov.top_rect.bottom() - (2.0 * scale).max(1.2) - g.size().y,
+                ),
+                ppp,
             );
             painter.galley(pos, g, sub_col);
         }
 
         if let Some(badge) = badge_text {
-            let pill_rect = Rect::from_min_size(
-                Pos2::new(ov.top_rect.right() - 15.0 * scale, ov.top_rect.top() - 1.5 * scale),
-                Vec2::new(15.5 * scale, 8.2 * scale),
-            );
-            painter.rect_filled(pill_rect, CornerRadius::same(3), MUSTARD);
-            let g = cache.get_or_layout_extra(
+            let max_badge_w = (ov.top_rect.width() + 2.0 * scale).max(8.0);
+            let max_badge_h = (ov.top_rect.height() * 0.55).max(6.0);
+            let badge_target = (6.4 * scale).clamp(7.5, 10.5);
+            let badge_min = if scale < 0.85 { 5.2 } else { 6.5 };
+            let g = cache.get_or_layout_extra_fit(
                 ui.ctx(),
                 2,
                 badge,
-                FontId::monospace((5.6 * scale).clamp(5.8, 9.5)),
+                FontFamily::Name("mono_bold".into()),
+                badge_target,
+                badge_min,
+                max_badge_w,
+                max_badge_h,
             );
-            let pos = Pos2::new(
-                pill_rect.center().x - g.size().x * 0.5,
-                pill_rect.center().y - g.size().y * 0.5,
+            let pad_x = (2.8 * scale).max(2.2);
+            let pad_y = (1.3 * scale).max(1.0);
+            let pill_w = (g.size().x + pad_x * 2.0).max(10.5 * scale);
+            let pill_h = (g.size().y + pad_y * 2.0).max(8.0 * scale);
+            let pill_right = (ov.top_rect.right() + 1.0 * scale).min(ov.rect.right() - 0.5);
+            let pill_top = (ov.top_rect.top() - 1.5 * scale).max(ov.rect.top() - 1.0);
+            let pill_rect = Rect::from_min_size(
+                Pos2::new(pill_right - pill_w, pill_top),
+                Vec2::new(pill_w, pill_h),
+            );
+            painter.rect_filled(pill_rect, CornerRadius::same(3), MUSTARD);
+            let pos = snap_pos(
+                Pos2::new(
+                    pill_rect.center().x - g.size().x * 0.5,
+                    pill_rect.center().y - g.size().y * 0.5,
+                ),
+                ppp,
             );
             painter.galley(pos, g, INK);
         }
@@ -1453,7 +1651,9 @@ pub fn show_board(
     );
 
     // 8. Status LEDs
-    let draw_led_dot = |pos: Pos2, active: bool, active_col: Color32, lbl: &str, lbl_offset: Vec2| {
+    let ind_sz = snap_font_size((5.6 * scale).clamp(6.5, 9.5).min((8.0 * scale).max(5.5)));
+    let ind_col = Color32::from_rgb(0x94, 0x99, 0xA6);
+    let mut draw_led_dot = |pos: Pos2, active: bool, active_col: Color32, lbl: &str, lbl_offset: Vec2, left_align: bool| {
         let dot_col = if active && !state.dim {
             active_col
         } else {
@@ -1468,13 +1668,17 @@ pub fn show_board(
         }
         painter.circle_filled(pos, 1.3 * scale, dot_col);
         painter.circle_stroke(pos, 1.3 * scale, Stroke::new(0.5_f32, Color32::from_white_alpha(38)));
-        painter.text(
-            pos + lbl_offset * scale,
-            egui::Align2::CENTER_CENTER,
-            lbl,
-            FontId::monospace((4.8 * scale).max(5.5)),
-            Color32::from_rgb(0x7A, 0x7E, 0x8A),
+        let g = cache.get_or_layout_extra(ui.ctx(), 4, lbl, font_semibold(ind_sz));
+        let anchor = pos + lbl_offset * scale;
+        let text_pos = snap_pos(
+            if left_align {
+                Pos2::new(anchor.x, anchor.y - g.size().y * 0.5)
+            } else {
+                Pos2::new(anchor.x - g.size().x * 0.5, anchor.y - g.size().y * 0.5)
+            },
+            ppp,
         );
+        painter.galley(text_pos, g, ind_col);
     };
 
     match state.model {
@@ -1482,19 +1686,20 @@ pub fn show_board(
             let housing = to_screen_rect(535.0, 67.0, 9.0, 62.0);
             painter.rect_filled(housing, CornerRadius::same(3), Color32::from_black_alpha(120));
             painter.rect_stroke(housing, CornerRadius::same(3), Stroke::new(0.8_f32, Color32::from_white_alpha(16)), StrokeKind::Inside);
-            draw_led_dot(to_screen(539.5, 76.0), state.capslock_on, OK_DOT, "C", Vec2::new(0.0, 6.2));
-            draw_led_dot(to_screen(539.5, 97.0), state.winlock_on, MUSTARD, "W", Vec2::new(0.0, 6.2));
-            draw_led_dot(to_screen(539.5, 118.0), true, Color32::WHITE, "OS", Vec2::new(0.0, 6.2));
+            draw_led_dot(to_screen(539.5, 76.0), state.capslock_on, OK_DOT, "C", Vec2::new(0.0, 6.0), false);
+            draw_led_dot(to_screen(539.5, 97.0), state.winlock_on, MUSTARD, "W", Vec2::new(0.0, 6.0), false);
+            draw_led_dot(to_screen(539.5, 118.0), true, Color32::WHITE, "OS", Vec2::new(0.0, 6.0), false);
         }
         BoardVisualModel::Ak820MaxUltraHe => {
-            draw_led_dot(to_screen(436.0, 208.5), state.capslock_on, OK_DOT, "C", Vec2::new(6.5, 0.0));
-            draw_led_dot(to_screen(454.0, 208.5), state.winlock_on, MUSTARD, "W", Vec2::new(6.5, 0.0));
+            draw_led_dot(to_screen(428.0, 208.5), state.capslock_on, OK_DOT, "C", Vec2::new(3.2, 0.0), true);
+            draw_led_dot(to_screen(450.0, 208.5), state.winlock_on, MUSTARD, "W", Vec2::new(3.2, 0.0), true);
             draw_led_dot(
                 to_screen(472.0, 208.5),
                 state.wireless_24g,
                 Color32::from_rgb(0x45, 0xC4, 0xFF),
                 "2.4",
-                Vec2::new(9.0, 0.0),
+                Vec2::new(3.2, 0.0),
+                true,
             );
         }
     }
@@ -1633,6 +1838,79 @@ mod tests {
                     patterns[i], patterns[j]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn galley_cache_invalidates_on_ppp_and_legends_fit_keycaps() {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        if let Some(prop) = fonts.families.get(&FontFamily::Proportional).cloned() {
+            fonts
+                .families
+                .insert(FontFamily::Name("semibold".into()), prop);
+        }
+        if let Some(mono) = fonts.families.get(&FontFamily::Monospace).cloned() {
+            fonts
+                .families
+                .insert(FontFamily::Name("mono_bold".into()), mono);
+        }
+        ctx.set_fonts(fonts);
+
+        let mut cache = BoardAnimCache::new();
+        for &(scale, ppp) in &[(0.75_f32, 1.0_f32), (1.0, 1.0), (1.4, 1.25), (1.85, 1.5)] {
+            ctx.set_pixels_per_point(ppp);
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                cache.ensure_galleys(ctx, scale);
+                let expected_ppp_q = (ctx.pixels_per_point() * 100.0).round() as i32;
+                assert_eq!(cache.ppp_q, expected_ppp_q);
+
+                for (idx, k) in AK820MAX_KEY_LAYOUT.iter().enumerate() {
+                    if let Some(g) = &cache.legend_galleys[idx] {
+                        let top_w = ((k.w - 2.0).max(8.0) - 4.2) * scale;
+                        assert!(
+                            g.size().x <= top_w,
+                            "legend '{}' width {} exceeded key '{}' top_w {} at scale {}",
+                            short_legend(k),
+                            g.size().x,
+                            k.label,
+                            top_w,
+                            scale
+                        );
+                    }
+                }
+
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut subs = HashMap::new();
+                    let mut badges = HashMap::new();
+                    subs.insert(17, "1.20".to_owned());
+                    subs.insert(33, "Desktop".to_owned());
+                    badges.insert(17, "RT".to_owned());
+                    badges.insert(33, "DKS".to_owned());
+                    let state = BoardRenderState {
+                        model: BoardVisualModel::Ak820MaxUltraHe,
+                        id_domain: BoardIdDomain::HfdSlot,
+                        dim: false,
+                        interactive: true,
+                        allow_marquee: false,
+                        reduce_motion: true,
+                        selected_id: Some(17),
+                        marked_ids: &[],
+                        per_key_colors: None,
+                        sub_labels: Some(&subs),
+                        badges: Some(&badges),
+                        calibrated_ids: None,
+                        live_travels: None,
+                        max_travel_mm: 4.0,
+                        lighting_sim: None,
+                        pressed_hid_usages: &HashSet::new(),
+                        capslock_on: true,
+                        winlock_on: true,
+                        wireless_24g: true,
+                    };
+                    let _ = show_board(ui, "test_board", &state);
+                });
+            });
         }
     }
 }

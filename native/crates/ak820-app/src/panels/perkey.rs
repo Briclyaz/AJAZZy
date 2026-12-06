@@ -10,7 +10,8 @@ use crate::app_state::AppState;
 use crate::board_render::{key_id_for_domain, show_board, BoardRenderState};
 use crate::color_picker::color_picker;
 use crate::icons::Icon;
-use crate::theme::{btn, card_frame, two_columns, BtnKind, INK_2, INK_3};
+use crate::panels::{muted_note, section_heading};
+use crate::theme::{btn, card_frame, two_columns, BtnKind};
 
 pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
     let ru = app.lang == Lang::Ru;
@@ -89,13 +90,8 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
 
     card_frame().show(ui, |ui| {
         two_columns(ui, 16.0, app, |ui, app| {
-            ui.label(
-                egui::RichText::new(if ru { "Кисть (RGB)" } else { "Brush Colour" })
-                    .size(13.0)
-                    .color(INK_2)
-                    .strong(),
-            );
-            ui.add_space(4.0);
+            section_heading(ui, if ru { "Кисть (RGB)" } else { "Brush Colour" });
+            ui.add_space(6.0);
             let color_ref = if is_hfd {
                 &mut app.hfd_paint_color
             } else {
@@ -103,13 +99,8 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
             };
             color_picker(ui, "perkey_brush", color_ref, None);
         }, |ui, app| {
-            ui.label(
-                egui::RichText::new(if ru { "Быстрые действия" } else { "Actions & Presets" })
-                    .size(13.0)
-                    .color(INK_2)
-                    .strong(),
-            );
-            ui.add_space(4.0);
+            section_heading(ui, if ru { "Быстрые действия" } else { "Actions & Presets" });
+            ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 let paint = if is_hfd { app.hfd_paint_color } else { app.ev_paint_color };
                 if btn(ui, Some(Icon::Paintbrush), if ru { "Залить выбранные" } else { "Paint Selected" }, BtnKind::Outline, 34.0).clicked() {
@@ -220,15 +211,14 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
                     }
                 }
             }
-            ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new(if ru {
+            ui.add_space(8.0);
+            muted_note(
+                ui,
+                if ru {
                     "Совет: удерживайте Shift при клике или тяните рамку по клавиатуре для групповой покраски."
                 } else {
                     "Tip: hold Shift+Click or drag a marquee box on the board to paint multiple keys."
-                })
-                .size(12.0)
-                .color(INK_3),
+                },
             );
         });
     });

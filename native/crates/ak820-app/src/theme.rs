@@ -15,8 +15,64 @@ pub const LINE: Color32 = Color32::from_rgb(0xE2, 0xE2, 0xDE);
 pub const LINE_2: Color32 = Color32::from_rgb(0xD1, 0xD1, 0xCC);
 
 pub const INK: Color32 = Color32::from_rgb(0x18, 0x19, 0x1B);
-pub const INK_2: Color32 = Color32::from_rgb(0x5B, 0x5E, 0x63);
-pub const INK_3: Color32 = Color32::from_rgb(0x6B, 0x6E, 0x73);
+pub const INK_2: Color32 = Color32::from_rgb(0x4A, 0x4E, 0x54);
+pub const INK_3: Color32 = Color32::from_rgb(0x5E, 0x62, 0x69);
+
+pub const FAMILY_MEDIUM: &str = "medium";
+pub const FAMILY_SEMIBOLD: &str = "semibold";
+pub const FAMILY_BOLD: &str = "bold";
+pub const FAMILY_MONO_BOLD: &str = "mono_bold";
+
+#[inline]
+pub fn medium_family() -> FontFamily {
+    FontFamily::Name(FAMILY_MEDIUM.into())
+}
+
+#[inline]
+pub fn semibold_family() -> FontFamily {
+    FontFamily::Name(FAMILY_SEMIBOLD.into())
+}
+
+#[inline]
+pub fn bold_family() -> FontFamily {
+    FontFamily::Name(FAMILY_BOLD.into())
+}
+
+#[inline]
+pub fn mono_bold_family() -> FontFamily {
+    FontFamily::Name(FAMILY_MONO_BOLD.into())
+}
+
+#[inline]
+pub fn font_medium(size: f32) -> egui::FontId {
+    egui::FontId::new(size, medium_family())
+}
+
+#[inline]
+pub fn font_semibold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, semibold_family())
+}
+
+#[allow(dead_code)]
+#[inline]
+pub fn font_bold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, bold_family())
+}
+
+#[inline]
+pub fn text_medium(text: impl Into<String>, size: f32) -> egui::RichText {
+    egui::RichText::new(text).family(medium_family()).size(size)
+}
+
+#[inline]
+pub fn text_semibold(text: impl Into<String>, size: f32) -> egui::RichText {
+    egui::RichText::new(text).family(semibold_family()).size(size)
+}
+
+#[inline]
+pub fn text_bold(text: impl Into<String>, size: f32) -> egui::RichText {
+    egui::RichText::new(text).family(bold_family()).size(size)
+}
 
 pub const MUSTARD: Color32 = Color32::from_rgb(0xE3, 0xB4, 0x19);
 pub const MUSTARD_HOVER: Color32 = Color32::from_rgb(0xEC, 0xC2, 0x32);
@@ -42,7 +98,7 @@ pub const DANGER_BORDER: Color32 = Color32::from_rgb(0xF0, 0xC3, 0xC0);
 pub const CASE_DARK: Color32 = Color32::from_rgb(0x1C, 0x1D, 0x1F);
 
 pub fn install_fonts_and_style(ctx: &egui::Context) {
-    load_windows_fonts(ctx);
+    install_fonts(ctx);
 
     let mut style = (*ctx.style()).clone();
     style.visuals = Visuals::light();
@@ -82,54 +138,156 @@ pub fn install_fonts_and_style(ctx: &egui::Context) {
     w.active.fg_stroke = Stroke::new(1.0_f32, INK);
     w.active.corner_radius = CornerRadius::same(9);
 
+    w.open.bg_fill = SURFACE_2;
+    w.open.weak_bg_fill = SURFACE_2;
+    w.open.bg_stroke = Stroke::new(1.0_f32, MUSTARD_BORDER);
+    w.open.fg_stroke = Stroke::new(1.0_f32, INK);
+    w.open.corner_radius = CornerRadius::same(9);
+
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(12.0, 6.0);
     style.spacing.interact_size.y = 30.0;
     style.interaction.tooltip_delay = 0.25;
     style.animation_time = 0.14;
 
+    style.text_styles = [
+        (egui::TextStyle::Small, egui::FontId::proportional(12.5)),
+        (egui::TextStyle::Body, egui::FontId::proportional(14.0)),
+        (egui::TextStyle::Button, font_medium(14.0)),
+        (egui::TextStyle::Heading, font_semibold(18.0)),
+        (egui::TextStyle::Monospace, egui::FontId::monospace(13.5)),
+    ]
+    .into();
+    style.drag_value_text_style = egui::TextStyle::Monospace;
+
     ctx.set_style(style);
+    ctx.tessellation_options_mut(|o| {
+        o.round_text_to_pixels = true;
+    });
 }
 
-fn load_windows_fonts(ctx: &egui::Context) {
+fn install_fonts(ctx: &egui::Context) {
+    const INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+    const INTER_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.ttf");
+    const INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+
     let mut fonts = FontDefinitions::default();
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_owned());
     let font_dir = std::path::PathBuf::from(windir).join("Fonts");
 
     let try_load = |name: &str| -> Option<Vec<u8>> { std::fs::read(font_dir.join(name)).ok() };
 
-    if let Some(bytes) = try_load("segoeui.ttf") {
-        fonts.font_data.insert(
-            "segoe_ui".to_owned(),
-            Arc::new(FontData::from_owned(bytes)),
-        );
-        if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
-            list.insert(0, "segoe_ui".to_owned());
-        }
-    }
+    let inter_tweak = egui::epaint::text::FontTweak::default();
+    let sym_tweak = egui::epaint::text::FontTweak {
+        scale: 0.95,
+        y_offset_factor: -0.03,
+        ..Default::default()
+    };
 
+    fonts.font_data.insert(
+        "inter_regular".to_owned(),
+        Arc::new(FontData::from_static(INTER_REGULAR).tweak(inter_tweak)),
+    );
+    fonts.font_data.insert(
+        "inter_medium".to_owned(),
+        Arc::new(FontData::from_static(INTER_MEDIUM).tweak(inter_tweak)),
+    );
+    fonts.font_data.insert(
+        "inter_semibold".to_owned(),
+        Arc::new(FontData::from_static(INTER_SEMIBOLD).tweak(inter_tweak)),
+    );
     if let Some(bytes) = try_load("seguisym.ttf") {
         fonts.font_data.insert(
             "segoe_sym".to_owned(),
-            Arc::new(FontData::from_owned(bytes)),
+            Arc::new(FontData::from_owned(bytes).tweak(sym_tweak)),
         );
-        if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
-            list.push("segoe_sym".to_owned());
-        }
-        if let Some(list) = fonts.families.get_mut(&FontFamily::Monospace) {
-            list.push("segoe_sym".to_owned());
-        }
     }
-
     if let Some(bytes) = try_load("consola.ttf") {
         fonts.font_data.insert(
             "consolas".to_owned(),
             Arc::new(FontData::from_owned(bytes)),
         );
-        if let Some(list) = fonts.families.get_mut(&FontFamily::Monospace) {
-            list.insert(0, "consolas".to_owned());
-        }
     }
+    if let Some(bytes) = try_load("consolab.ttf") {
+        fonts.font_data.insert(
+            "consolas_b".to_owned(),
+            Arc::new(FontData::from_owned(bytes)),
+        );
+    }
+
+    let existing = |names: &[&str]| -> Vec<String> {
+        names
+            .iter()
+            .filter(|n| fonts.font_data.contains_key(**n))
+            .map(|n| (*n).to_owned())
+            .collect()
+    };
+
+    fonts.families.insert(
+        FontFamily::Proportional,
+        existing(&[
+            "inter_regular",
+            "segoe_sym",
+            "NotoEmoji-Regular",
+            "emoji-icon-font",
+        ]),
+    );
+    fonts.families.insert(
+        medium_family(),
+        existing(&[
+            "inter_medium",
+            "inter_regular",
+            "segoe_sym",
+            "NotoEmoji-Regular",
+            "emoji-icon-font",
+        ]),
+    );
+    fonts.families.insert(
+        semibold_family(),
+        existing(&[
+            "inter_semibold",
+            "inter_medium",
+            "inter_regular",
+            "segoe_sym",
+            "NotoEmoji-Regular",
+            "emoji-icon-font",
+        ]),
+    );
+    fonts.families.insert(
+        bold_family(),
+        existing(&[
+            "inter_semibold",
+            "inter_medium",
+            "inter_regular",
+            "segoe_sym",
+            "NotoEmoji-Regular",
+            "emoji-icon-font",
+        ]),
+    );
+    fonts.families.insert(
+        FontFamily::Monospace,
+        existing(&[
+            "consolas",
+            "inter_regular",
+            "segoe_sym",
+            "Hack",
+            "NotoEmoji-Regular",
+            "emoji-icon-font",
+        ]),
+    );
+    fonts.families.insert(
+        mono_bold_family(),
+        existing(&[
+            "consolas_b",
+            "consolas",
+            "inter_semibold",
+            "inter_regular",
+            "segoe_sym",
+            "Hack",
+            "NotoEmoji-Regular",
+            "emoji-icon-font",
+        ]),
+    );
 
     ctx.set_fonts(fonts);
 }
@@ -175,7 +333,7 @@ pub fn btn(
     kind: BtnKind,
     height: f32,
 ) -> egui::Response {
-    let font = egui::FontId::proportional(if height >= 42.0 { 14.5 } else { 13.0 });
+    let font = font_medium(if height >= 42.0 { 14.5 } else { 14.0 });
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), INK);
     let icon_pad = if icon.is_some() { 22.0 } else { 0.0 };
     let h_pad = if height >= 42.0 { 20.0 } else if height <= 32.0 { 12.0 } else { 15.0 };
@@ -315,7 +473,7 @@ pub fn pill_badge_icon(
                 if let Some(ic) = icon {
                     crate::icons::ui_icon(ui, ic, 12.0, text_color);
                 }
-                ui.label(egui::RichText::new(text).color(text_color).size(11.5).strong());
+                ui.label(text_semibold(text, 12.0).color(text_color));
             });
         });
 }
@@ -341,6 +499,29 @@ pub fn toggle_switch(ui: &mut egui::Ui, checked: &mut bool) -> egui::Response {
     resp
 }
 
+pub fn labeled_toggle(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> bool {
+    let mut toggled = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if toggle_switch(ui, checked).changed() {
+            toggled = true;
+        }
+        let lbl_resp = ui.add(
+            egui::Label::new(egui::RichText::new(label).size(14.0).color(INK))
+                .wrap()
+                .sense(Sense::click()),
+        );
+        if lbl_resp.hovered() && ui.is_enabled() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if lbl_resp.clicked() && ui.is_enabled() {
+            *checked = !*checked;
+            toggled = true;
+        }
+    });
+    toggled
+}
+
 pub fn segmented_item(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
     let fill = if selected { SURFACE } else { Color32::TRANSPARENT };
     let stroke = if selected {
@@ -349,8 +530,13 @@ pub fn segmented_item(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::R
         Stroke::NONE
     };
     let text_color = if selected { INK } else { INK_2 };
+    let rich = if selected {
+        text_semibold(label, 13.5).color(text_color)
+    } else {
+        text_medium(label, 13.5).color(text_color)
+    };
     let r = ui.add(
-        egui::Button::new(egui::RichText::new(label).color(text_color).size(12.5).strong())
+        egui::Button::new(rich)
             .fill(fill)
             .stroke(stroke)
             .corner_radius(CornerRadius::same(8))
@@ -377,7 +563,7 @@ pub fn sliding_segmented(
     }
     let mut clicked = None;
     let id = ui.make_persistent_id(id_salt);
-    let font = egui::FontId::proportional(12.5);
+    let font = font_medium(12.5);
     let avail = ui.available_width().max(100.0);
     let widths: Vec<f32> = if equal_width {
         let total = avail - 6.0 - (labels.len().saturating_sub(1) as f32) * 2.0;
@@ -546,31 +732,47 @@ pub fn effect_tile(
     let lift_y = if selected { 0.0 } else { -hov * 1.2 };
     let icon_size = 15.0 + sel_t * (1.0 - sel_t) * 5.0; // subtle icon-pop wave
     let ic_rect = Rect::from_center_size(
-        Pos2::new(draw_r.left() + 17.0, draw_r.center().y + lift_y),
+        Pos2::new(draw_r.left() + 14.0, draw_r.center().y + lift_y),
         Vec2::splat(icon_size),
     );
     let ic_col = if selected { MUSTARD_INK } else { lerp_color(INK_2, INK, hov) };
     draw_icon(painter, ic_rect, icon, ic_col);
 
     // Truncate long label gracefully inside tile bounds
-    let max_text_w = (draw_r.width() - 34.0).max(20.0);
-    let font = egui::FontId::proportional(12.5);
+    let max_text_w = (draw_r.width() - 32.0).max(20.0);
+    let font = if selected {
+        font_semibold(12.5)
+    } else {
+        egui::FontId::proportional(12.5)
+    };
     let mut galley = painter.layout_no_wrap(name.to_owned(), font.clone(), INK);
+    let mut was_clipped = false;
     if galley.size().x > max_text_w {
-        let mut clipped = name.chars().take(16).collect::<String>();
-        while clipped.len() > 2 && painter.layout_no_wrap(format!("{clipped}…"), font.clone(), INK).size().x > max_text_w {
+        was_clipped = true;
+        let mut clipped = name.to_owned();
+        while clipped.chars().count() > 2
+            && painter
+                .layout_no_wrap(format!("{clipped}…"), font.clone(), INK)
+                .size()
+                .x
+                > max_text_w
+        {
             clipped.pop();
         }
         clipped.push('…');
         galley = painter.layout_no_wrap(clipped, font, INK);
     }
     painter.galley(
-        Pos2::new(draw_r.left() + 30.0, draw_r.center().y - galley.size().y * 0.5),
+        Pos2::new(draw_r.left() + 26.0, draw_r.center().y - galley.size().y * 0.5),
         galley,
         INK,
     );
 
-    resp
+    if was_clipped {
+        resp.on_hover_text(name)
+    } else {
+        resp
+    }
 }
 
 pub fn two_columns<C>(
@@ -667,7 +869,7 @@ pub fn custom_range_slider(
     let mut changed = false;
     let enabled = ui.is_enabled();
     let total_w = ui.available_width().max(120.0);
-    let num_w = 70.0;
+    let num_w = 74.0;
     let track_w = (total_w - num_w - 10.0).max(40.0);
 
     ui.horizontal(|ui| {
@@ -751,4 +953,36 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 pub fn generate_app_icon_rgba() -> (Vec<u8>, u32, u32) {
     let bytes: &[u8] = include_bytes!("../assets/icon_64.rgba");
     (bytes.to_vec(), 64, 64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inter_fonts_and_text_styles_configured() {
+        let ctx = egui::Context::default();
+        install_fonts_and_style(&ctx);
+
+        let style = ctx.style();
+        assert_eq!(style.text_styles[&egui::TextStyle::Small], egui::FontId::proportional(12.5));
+        assert_eq!(style.text_styles[&egui::TextStyle::Body], egui::FontId::proportional(14.0));
+        assert_eq!(style.text_styles[&egui::TextStyle::Button], font_medium(14.0));
+        assert_eq!(style.text_styles[&egui::TextStyle::Heading], font_semibold(18.0));
+        assert_eq!(style.text_styles[&egui::TextStyle::Monospace], egui::FontId::monospace(13.5));
+
+        let round = ctx.tessellation_options(|o| o.round_text_to_pixels);
+        assert!(round);
+
+        // Render one frame with Cyrillic & effect_tile to verify Inter glyphs & UTF-8 truncation never panic.
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 200.0)));
+        let _ = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.label("Нативный драйвер");
+                let _ = effect_tile(ui, "t1", Icon::Waves, "Затухание клавиш", false, 110.0, true);
+                let _ = effect_tile(ui, "t2", Icon::Lightbulb, "Яркость", true, 40.0, true);
+            });
+        });
+    }
 }

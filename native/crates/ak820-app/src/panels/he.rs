@@ -11,10 +11,14 @@ use crate::app_state::{AppState, HeAdvMode, HeSubTab};
 use crate::board_render::{show_board, BoardRenderState};
 use crate::icons::{ui_icon, Icon};
 use crate::panels::hid_keys::hid_key_combo;
+use crate::panels::{
+    card_heading, field_label, muted_note, text_mono, text_mono_bold, text_semibold,
+};
 use crate::theme::{
-    btn, card_frame, custom_range_slider, pill_badge_icon, segmented_item, sliding_segmented,
-    subtle_card_frame, three_columns, toggle_switch, two_columns, BtnKind, INK_2, INK_3, LINE,
-    MUSTARD, MUSTARD_2, MUSTARD_INK, OK, OK_BG, OK_BORDER, SURFACE, WARN, WARN_BG, WARN_BORDER,
+    btn, card_frame, custom_range_slider, labeled_toggle, pill_badge_icon, segmented_item,
+    sliding_segmented, subtle_card_frame, three_columns, toggle_switch, two_columns, BtnKind,
+    INK, INK_2, INK_3, LINE, MUSTARD, MUSTARD_2, MUSTARD_INK, OK, OK_BG, OK_BORDER, SURFACE,
+    WARN, WARN_BG, WARN_BORDER,
 };
 
 const SWITCH_PRESETS: &[(&str, f64)] = &[
@@ -118,22 +122,22 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
         if btn(ui, None, if ru { "Сбросить выделение" } else { "Clear Sel" }, BtnKind::Ghost, 30.0).clicked() {
             app.he_selected_keys.truncate(1);
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some(mode_name) = &app.he_profile.rt_mode_name {
-                if !mode_name.is_empty() {
-                    pill_badge_icon(ui, None, mode_name, MUSTARD_2, MUSTARD_INK, MUSTARD);
-                }
-            }
-            ui.label(
-                egui::RichText::new(if ru {
+        ui.label(
+            text_semibold(
+                if ru {
                     format!("Выбрано: {}", app.he_selected_keys.len())
                 } else {
                     format!("Selected: {}", app.he_selected_keys.len())
-                })
-                .size(12.0)
-                .color(INK_2),
-            );
-        });
+                },
+                12.5,
+            )
+            .color(INK_2),
+        );
+        if let Some(mode_name) = &app.he_profile.rt_mode_name {
+            if !mode_name.is_empty() {
+                pill_badge_icon(ui, None, mode_name, MUSTARD_2, MUSTARD_INK, MUSTARD);
+            }
+        }
     });
 
     ui.add_space(12.0);
@@ -188,16 +192,15 @@ fn show_actuation_rt(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_travel
             let mut rt = app.hfd_rt_for(primary_slot);
             ui.horizontal(|ui| {
                 ui_icon(ui, Icon::Gauge, 16.0, MUSTARD_INK);
-                ui.label(
-                    egui::RichText::new(format!(
+                card_heading(
+                    ui,
+                    &format!(
                         "{}: {} ({} {})",
                         if ru { "Настройка хода" } else { "Switch Trigger" },
                         key_name,
                         app.he_selected_keys.len(),
                         if ru { "кл." } else { "keys" }
-                    ))
-                    .size(15.0)
-                    .strong(),
+                    ),
                 );
             });
             ui.add_space(6.0);
@@ -218,10 +221,9 @@ fn show_actuation_rt(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_travel
             );
             ui.add_space(10.0);
 
-            ui.label(
-                egui::RichText::new(if ru { "Точка срабатывания (Actuation)" } else { "Actuation Point" })
-                    .size(12.5)
-                    .strong(),
+            field_label(
+                ui,
+                if ru { "Точка срабатывания (Actuation)" } else { "Actuation Point" },
             );
             custom_range_slider(
                 ui,
@@ -238,29 +240,28 @@ fn show_actuation_rt(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_travel
                 ui.horizontal(|ui| {
                     toggle_switch(ui, &mut rt.is_whole_fast);
                     ui_icon(ui, Icon::Zap, 14.0, MUSTARD_INK);
-                    ui.label(egui::RichText::new("Rapid Trigger (RT)").strong());
+                    ui.label(text_semibold("Rapid Trigger (RT)", 13.5).color(INK));
                 });
                 ui.add_enabled_ui(rt.is_whole_fast, |ui| {
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(if ru { "Чувствительность нажатия (Press RT)" } else { "Press Sensitivity" })
-                            .size(12.0)
-                            .color(INK_2),
+                    ui.add_space(6.0);
+                    field_label(
+                        ui,
+                        if ru { "Чувствительность нажатия (Press RT)" } else { "Press Sensitivity" },
                     );
                     custom_range_slider(ui, "he_prt", &mut rt.press_rt, step, 2.0, step, " mm");
 
-                    ui.label(
-                        egui::RichText::new(if ru { "Чувствительность отпускания (Release RT)" } else { "Release Sensitivity" })
-                            .size(12.0)
-                            .color(INK_2),
+                    field_label(
+                        ui,
+                        if ru { "Чувствительность отпускания (Release RT)" } else { "Release Sensitivity" },
                     );
                     custom_range_slider(ui, "he_rrt", &mut rt.release_rt, step, 2.0, step, " mm");
                 });
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    toggle_switch(ui, &mut rt.is_rampage_mode);
-                    ui.label(if ru { "Непрерывный RT (Continuous / Rampage)" } else { "Continuous Rapid Trigger" });
-                });
+                labeled_toggle(
+                    ui,
+                    &mut rt.is_rampage_mode,
+                    if ru { "Непрерывный RT (Continuous / Rampage)" } else { "Continuous Rapid Trigger" },
+                );
             });
 
             let sel = app.he_selected_keys.clone();
@@ -284,17 +285,16 @@ fn show_actuation_rt(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_travel
     }, |ui, app| {
         card_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui_icon(ui, Icon::Settings, 15.0, MUSTARD_INK);
-                ui.label(
-                    egui::RichText::new(if ru { "Мёртвые зоны и свитч" } else { "Dead Zones & Switch" })
-                        .size(15.0)
-                        .strong(),
+                ui_icon(ui, Icon::Settings, 16.0, MUSTARD_INK);
+                card_heading(
+                    ui,
+                    if ru { "Мёртвые зоны и свитч" } else { "Dead Zones & Switch" },
                 );
             });
             ui.add_space(6.0);
 
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(if ru { "Модель свитча:" } else { "Switch Model:" }).size(12.5).color(INK_2));
+            ui.horizontal_wrapped(|ui| {
+                field_label(ui, if ru { "Модель свитча:" } else { "Switch Model:" });
                 let cur_lbl = SWITCH_PRESETS.get(app.he_switch_idx).map(|s| s.0).unwrap_or("Magnetic Switch");
                 egui::ComboBox::from_id_salt("he_switch_combo")
                     .selected_text(cur_lbl)
@@ -309,42 +309,47 @@ fn show_actuation_rt(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_travel
             let mut gm_changed = false;
 
             ui.add_space(6.0);
-            ui.label(egui::RichText::new(if ru { "Верхняя мёртвая зона (Top Dead Zone)" } else { "Top Dead Zone" }).size(12.5).color(INK_2).strong());
+            field_label(
+                ui,
+                if ru { "Верхняя мёртвая зона (Top Dead Zone)" } else { "Top Dead Zone" },
+            );
             if custom_range_slider(ui, "he_tdz", &mut gm.top_dead_zone, 0.0, HFD_MAX_DEADZONE_MM, 0.05, " mm") {
                 gm_changed = true;
             }
 
-            ui.label(egui::RichText::new(if ru { "Нижняя мёртвая зона (Bottom Dead Zone)" } else { "Bottom Dead Zone" }).size(12.5).color(INK_2).strong());
+            field_label(
+                ui,
+                if ru { "Нижняя мёртвая зона (Bottom Dead Zone)" } else { "Bottom Dead Zone" },
+            );
             if custom_range_slider(ui, "he_bdz", &mut gm.bottom_dead_zone, 0.0, HFD_MAX_DEADZONE_MM, 0.05, " mm") {
                 gm_changed = true;
             }
 
             ui.add_space(6.0);
             subtle_card_frame().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let mut stab = gm.stability_mode != 0;
-                    if toggle_switch(ui, &mut stab).changed() {
-                        gm.stability_mode = if stab { 1 } else { 0 };
-                        gm_changed = true;
-                    }
-                    ui.label(if ru { "Высокая стабильность датчика" } else { "High Stability Filter" });
-                });
-                ui.horizontal(|ui| {
-                    let mut acal = gm.auto_calibration != 0;
-                    if toggle_switch(ui, &mut acal).changed() {
-                        gm.auto_calibration = if acal { 1 } else { 0 };
-                        gm_changed = true;
-                    }
-                    ui.label(if ru { "Автокалибровка в фоне" } else { "Auto-Calibration" });
-                });
+                let mut stab = gm.stability_mode != 0;
+                if labeled_toggle(
+                    ui,
+                    &mut stab,
+                    if ru { "Высокая стабильность датчика" } else { "High Stability Filter" },
+                ) {
+                    gm.stability_mode = if stab { 1 } else { 0 };
+                    gm_changed = true;
+                }
+                let mut acal = gm.auto_calibration != 0;
+                if labeled_toggle(
+                    ui,
+                    &mut acal,
+                    if ru { "Автокалибровка в фоне" } else { "Auto-Calibration" },
+                ) {
+                    gm.auto_calibration = if acal { 1 } else { 0 };
+                    gm_changed = true;
+                }
             });
 
             ui.add_space(8.0);
             if btn(ui, Some(Icon::Check), if ru { "Сохранить мёртвые зоны" } else { "Save Dead Zones" }, BtnKind::Primary, 36.0).clicked() || gm_changed {
-                app.save_current_he_profile();
-                if app.connected {
-                    app.hid.send(HidCommand::HfdApplyGameMode(app.he_profile.game_mode.clone()));
-                }
+                app.apply_hfd_game_mode();
             }
         });
     });
@@ -378,8 +383,11 @@ fn draw_precision_horizontal_gauge(
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::symmetric(14, 12))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(format!("{key_name} • Travel Gauge")).size(12.5).strong().color(Color32::from_rgb(0xF3, 0xF4, 0xF6)));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    text_semibold(format!("{key_name} • Travel Gauge"), 13.0)
+                        .color(Color32::from_rgb(0xF3, 0xF4, 0xF6)),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let rt_txt = if rt_on {
                         format!("Act {actuation:.2}mm  •  P:{press_rt:.2} / R:{release_rt:.2}")
@@ -387,10 +395,7 @@ fn draw_precision_horizontal_gauge(
                         format!("Act {actuation:.2}mm")
                     };
                     ui.label(
-                        egui::RichText::new(rt_txt)
-                            .monospace()
-                            .size(11.5)
-                            .color(Color32::from_rgb(0xCB, 0xD5, 0xE1)),
+                        text_mono(rt_txt, 12.0).color(Color32::from_rgb(0xCB, 0xD5, 0xE1)),
                     );
                 });
             });
@@ -463,7 +468,7 @@ fn draw_precision_horizontal_gauge(
             );
 
             ui.add_space(4.0);
-            let (lbl_r, _) = ui.allocate_exact_size(Vec2::new(track_w, 14.0), Sense::hover());
+            let (lbl_r, _) = ui.allocate_exact_size(Vec2::new(track_w, 16.0), Sense::hover());
             let p_lbl = ui.painter();
             for step_i in 0..=4 {
                 let val = (max_m * step_i as f32) / 4.0;
@@ -477,8 +482,8 @@ fn draw_precision_horizontal_gauge(
                     Pos2::new(lbl_r.left() + lbl_r.width() * frac, lbl_r.center().y),
                     align,
                     format!("{val:.1}mm"),
-                    egui::FontId::monospace(10.5),
-                    Color32::from_rgb(0x94, 0xA3, 0xB8),
+                    egui::FontId::monospace(12.0),
+                    Color32::from_rgb(0xA8, 0xB3, 0xC4),
                 );
             }
         });
@@ -547,19 +552,16 @@ fn show_advanced_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_trave
 
     two_columns(ui, 14.0, app, |ui, app| {
         card_frame().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui_icon(ui, Icon::Zap, 15.0, MUSTARD_INK);
-                ui.label(
-                    egui::RichText::new(format!("{}: {slot_label} (slot {slot})", if ru { "Ключ" } else { "Target Key" }))
-                        .size(14.5)
-                        .strong(),
+            ui.horizontal_wrapped(|ui| {
+                ui_icon(ui, Icon::Zap, 16.0, MUSTARD_INK);
+                card_heading(
+                    ui,
+                    &format!("{}: {slot_label} (slot {slot})", if ru { "Ключ" } else { "Target Key" }),
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if btn(ui, Some(Icon::Trash), if ru { "Снять функцию" } else { "Clear Binding" }, BtnKind::Danger, 30.0).clicked() {
-                        app.set_hfd_binding(slot, false, HfdKeyBinding::default());
-                        sync_he_keymap(app, ru);
-                    }
-                });
+                if btn(ui, Some(Icon::Trash), if ru { "Снять функцию" } else { "Clear Binding" }, BtnKind::Danger, 30.0).clicked() {
+                    app.set_hfd_binding(slot, false, HfdKeyBinding::default());
+                    sync_he_keymap(app, ru);
+                }
             });
             ui.add_space(6.0);
 
@@ -575,10 +577,9 @@ fn show_advanced_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_trave
         });
     }, |ui, app| {
         card_frame().show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(if ru { "Активные спец-привязки" } else { "Active Advanced Bindings" })
-                    .size(14.5)
-                    .strong(),
+            card_heading(
+                ui,
+                if ru { "Активные спец-привязки" } else { "Active Advanced Bindings" },
             );
             ui.add_space(6.0);
             let mut to_clear: Option<u8> = None;
@@ -591,7 +592,7 @@ fn show_advanced_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_trave
                         subtle_card_frame().show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 pill_badge_icon(ui, None, b.page.as_str(), MUSTARD_2, MUSTARD_INK, MUSTARD);
-                                ui.label(egui::RichText::new(format!("{name} (slot {s})")).strong());
+                                ui.label(text_semibold(format!("{name} (slot {s})"), 13.5).color(INK));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if btn(ui, Some(Icon::Close), "", BtnKind::Ghost, 26.0).clicked() {
                                         to_clear = Some(s);
@@ -603,13 +604,13 @@ fn show_advanced_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_trave
                     }
                 }
                 if count == 0 {
-                    ui.label(
-                        egui::RichText::new(if ru {
+                    muted_note(
+                        ui,
+                        if ru {
                             "Нет активных DKS / SOCD / MT привязок."
                         } else {
                             "No DKS / SOCD / MT bindings configured yet."
-                        })
-                        .color(INK_3),
+                        },
                     );
                 }
             });
@@ -638,7 +639,7 @@ fn show_dks_editor(ui: &mut egui::Ui, app: &mut AppState, slot: u8, ru: bool, ma
     }
     let idx = app.he_dks_slot as usize;
     ui.horizontal(|ui| {
-        ui.label("DKS Slot:");
+        field_label(ui, "DKS Slot:");
         let mut s = app.he_dks_slot;
         ui.add(egui::DragValue::new(&mut s).range(0..=63));
         app.he_dks_slot = s;
@@ -646,61 +647,63 @@ fn show_dks_editor(ui: &mut egui::Ui, app: &mut AppState, slot: u8, ru: bool, ma
 
     let entry = &mut app.he_profile.dks[idx];
     entry.key_slot = Some(slot);
-    ui.horizontal(|ui| {
-        ui.label("Down 1:");
+    ui.horizontal_wrapped(|ui| {
+        field_label(ui, "Down 1:");
         ui.add(egui::DragValue::new(&mut entry.make_value1).range(0.1..=max_travel).speed(0.05).suffix("mm"));
-        ui.label("Down 2:");
+        field_label(ui, "Down 2:");
         ui.add(egui::DragValue::new(&mut entry.make_value2).range(0.2..=max_travel).speed(0.05).suffix("mm"));
     });
-    ui.horizontal(|ui| {
-        ui.label("Up 1:");
+    ui.horizontal_wrapped(|ui| {
+        field_label(ui, "Up 1:");
         ui.add(egui::DragValue::new(&mut entry.break_value1).range(0.1..=max_travel).speed(0.05).suffix("mm"));
-        ui.label("Up 2:");
+        field_label(ui, "Up 2:");
         ui.add(egui::DragValue::new(&mut entry.break_value2).range(0.1..=max_travel).speed(0.05).suffix("mm"));
     });
 
     ui.add_space(6.0);
-    egui::Grid::new("dks_matrix_grid").spacing([6.0, 4.0]).show(ui, |ui| {
-        ui.label("Action");
-        ui.label("↓1");
-        ui.label("↓2");
-        ui.label("↑1");
-        ui.label("↑2");
-        ui.end_row();
-        for row in 0..4 {
-            hid_key_combo(ui, ("dks_act", row), &mut entry.actions[row]);
-            for col in 0..4 {
-                let st = entry.stage_states[row][col];
-                let lbl = match st {
-                    1 => "Tap",
-                    2 => "Hold",
-                    _ => "Off",
-                };
-                let fill = match st {
-                    1 => MUSTARD_2,
-                    2 => OK_BG,
-                    _ => SURFACE,
-                };
-                let stroke = match st {
-                    1 => Color32::from_rgb(0xD9, 0xB4, 0x40),
-                    2 => Color32::from_rgb(0x6B, 0xC4, 0x8E),
-                    _ => LINE,
-                };
-                if ui
-                    .add(
-                        egui::Button::new(egui::RichText::new(lbl).size(11.5).strong())
-                            .fill(fill)
-                            .stroke(Stroke::new(1.0_f32, stroke))
-                            .corner_radius(CornerRadius::same(6))
-                            .min_size(Vec2::new(48.0, 28.0)),
-                    )
-                    .clicked()
-                {
-                    entry.stage_states[row][col] = (st + 1) % 3;
-                }
-            }
+    egui::ScrollArea::horizontal().id_salt("dks_matrix_hscroll").show(ui, |ui| {
+        egui::Grid::new("dks_matrix_grid").spacing([8.0, 6.0]).show(ui, |ui| {
+            field_label(ui, "Action");
+            field_label(ui, "↓1");
+            field_label(ui, "↓2");
+            field_label(ui, "↑1");
+            field_label(ui, "↑2");
             ui.end_row();
-        }
+            for row in 0..4 {
+                hid_key_combo(ui, ("dks_act", row), &mut entry.actions[row]);
+                for col in 0..4 {
+                    let st = entry.stage_states[row][col];
+                    let lbl = match st {
+                        1 => "Tap",
+                        2 => "Hold",
+                        _ => "Off",
+                    };
+                    let fill = match st {
+                        1 => MUSTARD_2,
+                        2 => OK_BG,
+                        _ => SURFACE,
+                    };
+                    let stroke = match st {
+                        1 => Color32::from_rgb(0xD9, 0xB4, 0x40),
+                        2 => Color32::from_rgb(0x6B, 0xC4, 0x8E),
+                        _ => LINE,
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(text_semibold(lbl, 12.5).color(INK))
+                                .fill(fill)
+                                .stroke(Stroke::new(1.0_f32, stroke))
+                                .corner_radius(CornerRadius::same(6))
+                                .min_size(Vec2::new(52.0, 28.0)),
+                        )
+                        .clicked()
+                    {
+                        entry.stage_states[row][col] = (st + 1) % 3;
+                    }
+                }
+                ui.end_row();
+            }
+        });
     });
 
     ui.add_space(8.0);
@@ -751,10 +754,10 @@ fn show_socd_editor(ui: &mut egui::Ui, app: &mut AppState, slot: u8, ru: bool, i
 
     let mut k1 = b.key1.unwrap_or(0x04);
     let mut k2 = b.key2.unwrap_or(0x07);
-    ui.horizontal(|ui| {
-        ui.label("Key 1:");
+    ui.horizontal_wrapped(|ui| {
+        field_label(ui, "Key 1:");
         hid_key_combo(ui, ("socd_k1", is_rs), &mut k1);
-        ui.label("Key 2:");
+        field_label(ui, "Key 2:");
         hid_key_combo(ui, ("socd_k2", is_rs), &mut k2);
     });
     b.key1 = Some(k1);
@@ -789,14 +792,14 @@ fn show_mt_editor(ui: &mut egui::Ui, app: &mut AppState, slot: u8, ru: bool) {
     let mut hold = b.hold_key_code.unwrap_or(0xE1);
     let mut ms = b.hold_time_ms.unwrap_or(200) as f64;
     ui.horizontal(|ui| {
-        ui.label("Tap Key:");
+        field_label(ui, "Tap Key:");
         hid_key_combo(ui, "mt_tap", &mut tap);
     });
     ui.horizontal(|ui| {
-        ui.label("Hold Key:");
+        field_label(ui, "Hold Key:");
         hid_key_combo(ui, "mt_hold", &mut hold);
     });
-    ui.label("Hold Delay (ms):");
+    field_label(ui, "Hold Delay (ms):");
     custom_range_slider(ui, "mt_ms_sl", &mut ms, 50.0, 1000.0, 10.0, " ms");
     b.tap_key_code = Some(tap);
     b.hold_key_code = Some(hold);
@@ -818,7 +821,7 @@ fn show_tgl_editor(ui: &mut egui::Ui, app: &mut AppState, slot: u8, ru: bool) {
     }
     let mut kc = b.key_code.unwrap_or(0x1A);
     ui.horizontal(|ui| {
-        ui.label("Toggle Key:");
+        field_label(ui, "Toggle Key:");
         hid_key_combo(ui, "tgl_k", &mut kc);
     });
     b.key_code = Some(kc);
@@ -840,10 +843,10 @@ fn show_end_editor(ui: &mut egui::Ui, app: &mut AppState, slot: u8, ru: bool) {
     }
     let mut pk = b.press_key_code.unwrap_or(0x04);
     let mut rk = b.release_key_code.unwrap_or(0x05);
-    ui.horizontal(|ui| {
-        ui.label("On Press:");
+    ui.horizontal_wrapped(|ui| {
+        field_label(ui, "On Press:");
         hid_key_combo(ui, "end_p", &mut pk);
-        ui.label("On Release:");
+        field_label(ui, "On Release:");
         hid_key_combo(ui, "end_r", &mut rk);
     });
     b.press_key_code = Some(pk);
@@ -869,15 +872,15 @@ fn show_mpt_editor(ui: &mut egui::Ui, app: &mut AppState, slot: u8, ru: bool) {
     let mut s2 = b.stage2_key_code.unwrap_or(0x05);
     let mut s3 = b.stage3_key_code.unwrap_or(0x06);
     ui.horizontal(|ui| {
-        ui.label("Stage 1:");
+        field_label(ui, "Stage 1:");
         hid_key_combo(ui, "mpt_1", &mut s1);
     });
     ui.horizontal(|ui| {
-        ui.label("Stage 2:");
+        field_label(ui, "Stage 2:");
         hid_key_combo(ui, "mpt_2", &mut s2);
     });
     ui.horizontal(|ui| {
-        ui.label("Stage 3:");
+        field_label(ui, "Stage 3:");
         hid_key_combo(ui, "mpt_3", &mut s3);
     });
     b.stage1_key_code = Some(s1);
@@ -967,31 +970,31 @@ fn show_calibration(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_travel:
             .corner_radius(CornerRadius::same(12))
             .inner_margin(egui::Margin::symmetric(14, 12))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(
-                        egui::RichText::new(if ru { "Телеметрия датчика Холла" } else { "Live Sensor Telemetry" })
-                            .strong()
-                            .color(Color32::from_rgb(0xF8, 0xFA, 0xFC)),
+                        text_semibold(
+                            if ru { "Телеметрия датчика Холла" } else { "Live Sensor Telemetry" },
+                            14.5,
+                        )
+                        .color(Color32::from_rgb(0xF8, 0xFA, 0xFC)),
                     );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let status_txt = if app.he_calibration.active {
-                            if ru { "Идёт калибровка" } else { "Calibrating" }
-                        } else if app.he_calibration.simulating {
-                            if ru { "Live-тест активен" } else { "Travel Test Active" }
-                        } else if ru {
-                            "Ожидание"
-                        } else {
-                            "Idle"
-                        };
-                        pill_badge_icon(
-                            ui,
-                            Some(Icon::Activity),
-                            status_txt,
-                            if app.he_calibration.active { WARN_BG } else { OK_BG },
-                            if app.he_calibration.active { WARN } else { OK },
-                            if app.he_calibration.active { WARN_BORDER } else { OK_BORDER },
-                        );
-                    });
+                    let status_txt = if app.he_calibration.active {
+                        if ru { "Идёт калибровка" } else { "Calibrating" }
+                    } else if app.he_calibration.simulating {
+                        if ru { "Live-тест активен" } else { "Travel Test Active" }
+                    } else if ru {
+                        "Ожидание"
+                    } else {
+                        "Idle"
+                    };
+                    pill_badge_icon(
+                        ui,
+                        Some(Icon::Activity),
+                        status_txt,
+                        if app.he_calibration.active { WARN_BG } else { OK_BG },
+                        if app.he_calibration.active { WARN } else { OK },
+                        if app.he_calibration.active { WARN_BORDER } else { OK_BORDER },
+                    );
                 });
                 ui.add_space(8.0);
                 let cards = [
@@ -1007,8 +1010,13 @@ fn show_calibration(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_travel:
                         .inner_margin(8)
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(egui::RichText::new(lbl).size(11.0).color(Color32::from_rgb(0x94, 0xA3, 0xB8)));
-                            ui.label(egui::RichText::new(val).monospace().size(14.5).strong().color(Color32::from_rgb(0xF8, 0xFA, 0xFC)));
+                            ui.label(
+                                text_semibold(lbl, 12.0).color(Color32::from_rgb(0xA8, 0xB3, 0xC4)),
+                            );
+                            ui.label(
+                                text_mono_bold(val, 15.5)
+                                    .color(Color32::from_rgb(0xF8, 0xFA, 0xFC)),
+                            );
                         });
                 };
                 three_columns(
@@ -1028,28 +1036,37 @@ fn show_calibration(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_travel:
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(12)
                 .show(ui, |ui| {
-                    ui.label(egui::RichText::new(if ru { "Демо-симулятор глубины нажатия" } else { "Demo Travel Depth Simulator" }).size(12.5).color(MUSTARD_INK).strong());
+                    ui.label(
+                        text_semibold(
+                            if ru { "Демо-симулятор глубины нажатия" } else { "Demo Travel Depth Simulator" },
+                            13.0,
+                        )
+                        .color(MUSTARD_INK),
+                    );
                     custom_range_slider(ui, "he_demo_tr", &mut app.he_demo_travel_mm, 0.0, max_travel, 0.05, " mm");
                 });
         }
 
         if !app.he_calibration.keys.is_empty() {
             ui.add_space(8.0);
-            egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
-                egui::Grid::new("cal_telemetry").striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
-                    ui.label(egui::RichText::new("Slot").strong());
-                    ui.label(egui::RichText::new("Key").strong());
-                    ui.label(egui::RichText::new("Travel").strong());
-                    ui.label(egui::RichText::new("Raw").strong());
-                    ui.label(egui::RichText::new("Status").strong());
+            egui::ScrollArea::both().max_height(150.0).show(ui, |ui| {
+                egui::Grid::new("cal_telemetry").striped(true).spacing([16.0, 6.0]).show(ui, |ui| {
+                    field_label(ui, "Slot");
+                    field_label(ui, "Key");
+                    field_label(ui, "Travel");
+                    field_label(ui, "Raw");
+                    field_label(ui, "Status");
                     ui.end_row();
                     for (&slot, s) in &app.he_calibration.keys {
                         let name = get_max_key_by_slot(slot).map(|k| k.label).unwrap_or("Key");
-                        ui.label(egui::RichText::new(format!("{slot}")).monospace());
-                        ui.label(name);
-                        ui.label(egui::RichText::new(format!("{:.2} mm", s.key_stroke)).monospace());
-                        ui.label(egui::RichText::new(format!("{}", s.current_value)).monospace());
-                        ui.label(if s.calibrated { "OK" } else { "..." });
+                        ui.label(text_mono(format!("{slot}"), 12.5).color(INK_2));
+                        ui.label(text_semibold(name, 12.5).color(INK));
+                        ui.label(text_mono(format!("{:.2} mm", s.key_stroke), 12.5).color(INK));
+                        ui.label(text_mono(format!("{}", s.current_value), 12.5).color(INK));
+                        ui.label(
+                            text_semibold(if s.calibrated { "OK" } else { "..." }, 12.5)
+                                .color(if s.calibrated { OK } else { INK_3 }),
+                        );
                         ui.end_row();
                     }
                 });

@@ -120,8 +120,8 @@ pub const MOUSE_BUTTONS: &[(u8, u8, &str)] = &[
     (1, 0x04, "Middle Click"),
     (1, 0x08, "Mouse Back"),
     (1, 0x10, "Mouse Forward"),
-    (2, 0x01, "Wheel Up"),
-    (2, 0xFF, "Wheel Down"),
+    (3, 0x01, "Wheel Up"),
+    (3, 0xFF, "Wheel Down"),
 ];
 
 pub fn hid_usage_name(usage: u8) -> String {

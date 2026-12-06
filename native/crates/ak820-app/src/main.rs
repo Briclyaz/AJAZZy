@@ -7,15 +7,22 @@ mod icons;
 mod panels;
 mod theme;
 
+pub const APP_VERSION: &str = "v0.1 RELEASE";
+
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GetWindow, GetWindowThreadProcessId, IsIconic,
-    IsWindow, PostMessageW, SetForegroundWindow, ShowWindow, GW_OWNER, SW_HIDE, SW_RESTORE,
-    SW_SHOW, WM_CLOSE,
+    BringWindowToTop, EnumWindows, GetWindow, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsZoomed, PostMessageW, SetForegroundWindow,
+    SetWindowPos, ShowWindow, GWL_STYLE, GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW,
+    SW_SHOWNORMAL, WM_CLOSE, WS_CAPTION,
 };
 
 use ak820_proto::i18n::{translate_hfd_mode_name, Lang};
@@ -32,10 +39,11 @@ use app_state::AppState;
 use board_render::{show_board, BoardRenderState, BoardVisualModel};
 use icons::{draw_icon, draw_mini_keyboard, ui_icon, Icon};
 use theme::{
-    btn, card_frame, icon_square_button, install_fonts_and_style, lerp_color, panel_shadow,
-    pill_badge_icon, primary_button, sliding_segmented, subtle_card_frame, BtnKind, DANGER,
-    DANGER_BG, DANGER_BORDER, GROUND, INK, INK_2, INK_3, LINE, MUSTARD, MUSTARD_2,
-    MUSTARD_INK, OK, OK_BG, OK_BORDER, OK_DOT, SURFACE, SURFACE_2, WARN,
+    btn, card_frame, font_semibold, icon_square_button, install_fonts_and_style, lerp_color,
+    panel_shadow, pill_badge_icon, primary_button, sliding_segmented, subtle_card_frame,
+    text_bold, text_semibold, BtnKind, DANGER, DANGER_BG, DANGER_BORDER, GROUND, INK, INK_2,
+    INK_3, LINE, MUSTARD, MUSTARD_2, MUSTARD_INK, OK, OK_BG, OK_BORDER, OK_DOT, SURFACE,
+    SURFACE_2, WARN,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -52,7 +60,8 @@ struct Ak820DriverApp {
     force_quit: Arc<AtomicBool>,
     brand_icon_tex: egui::TextureHandle,
     hwnd: Arc<AtomicIsize>,
-    initial_fit_done: bool,
+    initial_fit_attempts: u8,
+    needs_center: bool,
 }
 
 fn find_app_hwnd() -> Option<isize> {
@@ -66,7 +75,9 @@ fn find_app_hwnd() -> Option<isize> {
         GetWindowThreadProcessId(hwnd, Some(&mut proc_id));
         if proc_id == data.pid {
             let owner = GetWindow(hwnd, GW_OWNER).ok();
-            if owner.is_none() || owner == Some(HWND(std::ptr::null_mut())) {
+            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            let has_caption = (style & WS_CAPTION.0) == WS_CAPTION.0;
+            if has_caption && (owner.is_none() || owner == Some(HWND(std::ptr::null_mut()))) {
                 let mut buf = [0u16; 64];
                 let len = windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut buf);
                 let title = String::from_utf16_lossy(&buf[..len as usize]);
@@ -109,13 +120,64 @@ fn ensure_hwnd(hwnd_atom: &AtomicIsize) -> Option<HWND> {
     }
 }
 
+fn center_hwnd_on_monitor(hwnd: HWND) {
+    unsafe {
+        let mut wr = RECT::default();
+        if GetWindowRect(hwnd, &mut wr).is_err() {
+            return;
+        }
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            let work = mi.rcWork;
+            let win_w = wr.right - wr.left;
+            let win_h = wr.bottom - wr.top;
+            let x = work.left + ((work.right - work.left - win_w) / 2).max(0);
+            let y = work.top + ((work.bottom - work.top - win_h) / 2).max(0);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND(std::ptr::null_mut()),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
 fn win32_show_and_focus(hwnd_atom: &AtomicIsize, ctx: &egui::Context) {
     if let Some(hwnd) = ensure_hwnd(hwnd_atom) {
         unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOW);
             if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
+            } else if IsZoomed(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            } else {
+                let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
             }
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
             let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
         }
@@ -152,6 +214,9 @@ impl Ak820DriverApp {
         let (tray_tx, tray_rx) = mpsc::channel();
         let force_quit = Arc::new(AtomicBool::new(false));
         let hwnd = Arc::new(AtomicIsize::new(find_app_hwnd().unwrap_or(0)));
+        if let Some(h) = ensure_hwnd(&hwnd) {
+            center_hwnd_on_monitor(h);
+        }
         let tray = setup_tray(&cc.egui_ctx, tray_tx, force_quit.clone(), hwnd.clone());
 
         Self {
@@ -161,7 +226,8 @@ impl Ak820DriverApp {
             force_quit,
             brand_icon_tex,
             hwnd,
-            initial_fit_done: false,
+            initial_fit_attempts: 0,
+            needs_center: true,
         }
     }
 }
@@ -252,31 +318,37 @@ impl eframe::App for Ak820DriverApp {
             }
         }
 
-        if !self.initial_fit_done {
-            self.initial_fit_done = true;
+        if self.needs_center {
+            if let Some(hwnd) = ensure_hwnd(&self.hwnd) {
+                center_hwnd_on_monitor(hwnd);
+                self.needs_center = false;
+            }
+        }
+
+        if self.initial_fit_attempts < 10 {
             if let Some(mon) = ctx.input(|i| i.viewport().monitor_size) {
+                self.initial_fit_attempts = 10;
                 let win = ctx.input(|i| i.screen_rect().size()) * ctx.zoom_factor();
-                let max_w = (mon.x * 0.92).max(680.0);
-                let max_h = (mon.y * 0.90).max(480.0);
+                let max_w = (mon.x * 0.90).max(640.0);
+                let max_h = (mon.y * 0.88).max(460.0);
                 if win.x > max_w || win.y > max_h {
                     ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
                         win.x.min(max_w),
                         win.y.min(max_h),
                     )));
+                    self.needs_center = true;
+                    ctx.request_repaint();
+                } else if let Some(hwnd) = ensure_hwnd(&self.hwnd) {
+                    center_hwnd_on_monitor(hwnd);
                 }
+            } else {
+                self.initial_fit_attempts += 1;
             }
         }
 
-        // Synchronously scale UI to fit window dimensions cleanly across screen sizes.
-        let cur_zoom = ctx.zoom_factor();
-        let raw_size = ctx.input(|i| i.screen_rect().size()) * cur_zoom;
-        if raw_size.x > 200.0 && raw_size.y > 200.0 {
-            let target_zoom = (raw_size.x / 1160.0)
-                .min(raw_size.y / 780.0)
-                .clamp(0.68, 1.35);
-            if (target_zoom - cur_zoom).abs() > 0.015 {
-                ctx.set_zoom_factor(target_zoom);
-            }
+        // Keep 1:1 native DPI alignment so fonts and 1px strokes never rasterize at fractional zoom.
+        if (ctx.zoom_factor() - 1.0).abs() > 1e-4 {
+            ctx.set_zoom_factor(1.0);
         }
 
         self.state.poll_background_events(ctx);
@@ -323,7 +395,7 @@ fn show_sidebar(
 ) {
     let ru = app.lang == Lang::Ru;
     let active_workspace = app.is_active_workspace();
-    let sidebar_w = (ctx.screen_rect().width() * 0.21).clamp(204.0, 248.0);
+    let sidebar_w = (ctx.screen_rect().width() * 0.215).clamp(238.0, 260.0);
 
     egui::SidePanel::left("sidebar")
         .resizable(false)
@@ -335,22 +407,16 @@ fn show_sidebar(
                 .inner_margin(Margin::symmetric(14, 16)),
         )
         .show(ctx, |ui| {
-            // 1. .brand header with recognizable icon + compact EN/RU pill
+            // 1. .brand header with recognizable icon + title + EN/RU pill
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.add(
                     egui::Image::new((brand_icon.id(), Vec2::splat(28.0)))
                         .corner_radius(CornerRadius::same(7)),
                 );
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(egui::RichText::new("AJAZZy").size(15.5).strong().color(INK));
-                    ui.label(
-                        egui::RichText::new(if ru { "Нативный драйвер" } else { "Native Driver" })
-                            .size(11.0)
-                            .color(INK_2),
-                    );
-                });
+                ui.add(
+                    egui::Label::new(text_bold("AJAZZy", 17.0).color(INK)).truncate(),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let lang_idx = if app.lang == Lang::En { 0 } else { 1 };
                     if let Some(next) = sliding_segmented(
@@ -376,74 +442,77 @@ fn show_sidebar(
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(10)
                 .show(ui, |ui| {
-                    let card_inner_w = ui.available_width();
-                    let text_w = (card_inner_w - 54.0 - 32.0 - 16.0).max(56.0);
+                    let is_max = app.visual_model() == BoardVisualModel::Ak820MaxUltraHe;
+                    let dev_name = app
+                        .device_info
+                        .as_ref()
+                        .map(|d| d.product_name.as_str())
+                        .unwrap_or_else(|| {
+                            if is_max { "AK820 MAX ULTRA HE" } else { "AJAZZ AK820" }
+                        });
+
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        let (mini_r, _) = ui.allocate_exact_size(Vec2::new(54.0, 26.0), Sense::hover());
-                        let is_max = app.visual_model() == BoardVisualModel::Ak820MaxUltraHe;
+                        let (mini_r, _) = ui.allocate_exact_size(Vec2::new(46.0, 22.0), Sense::hover());
                         draw_mini_keyboard(ui.painter(), mini_r, is_max);
+                        ui.add(
+                            egui::Label::new(text_semibold(dev_name, 13.0).color(INK))
+                                .truncate(),
+                        );
+                    });
 
+                    ui.add_space(6.0);
+
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                        if app.connected {
+                            ui.painter().circle_filled(
+                                dot_r.center(),
+                                5.0,
+                                Color32::from_rgba_unmultiplied(0x1F, 0x8A, 0x4C, 45),
+                            );
+                            ui.painter().circle_filled(dot_r.center(), 3.2, OK_DOT);
+                        } else {
+                            ui.painter().circle_filled(dot_r.center(), 3.2, INK_3);
+                        }
+                        let status_lbl = if app.connected {
+                            if ru { "Подключено" } else { "Connected" }
+                        } else if app.demo_mode {
+                            if ru { "Демо-режим" } else { "Demo Mode" }
+                        } else if ru {
+                            "Не подключена"
+                        } else {
+                            "Not connected"
+                        };
+                        let status_max_w = (ui.available_width() - 36.0).max(56.0);
                         ui.allocate_ui_with_layout(
-                            Vec2::new(text_w, 34.0),
-                            egui::Layout::top_down(egui::Align::LEFT),
+                            Vec2::new(status_max_w, 28.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
-                                ui.set_width(text_w);
-                                ui.spacing_mut().item_spacing.y = 2.0;
-                                let dev_name = app
-                                    .device_info
-                                    .as_ref()
-                                    .map(|d| d.product_name.as_str())
-                                    .unwrap_or_else(|| {
-                                        if is_max { "AK820 MAX ULTRA HE" } else { "AJAZZ AK820" }
-                                    });
                                 ui.add(
-                                    egui::Label::new(egui::RichText::new(dev_name).size(12.0).strong().color(INK))
-                                        .truncate(),
+                                    egui::Label::new(
+                                        egui::RichText::new(status_lbl).size(12.5).color(INK_2),
+                                    )
+                                    .truncate(),
                                 );
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                                    if app.connected {
-                                        ui.painter().circle_filled(
-                                            dot_r.center(),
-                                            5.0,
-                                            Color32::from_rgba_unmultiplied(0x1F, 0x8A, 0x4C, 45),
-                                        );
-                                        ui.painter().circle_filled(dot_r.center(), 3.2, OK_DOT);
-                                    } else {
-                                        ui.painter().circle_filled(dot_r.center(), 3.2, INK_3);
-                                    }
-                                    let status_lbl = if app.connected {
-                                        if ru { "Подключено" } else { "Connected" }
-                                    } else if app.demo_mode {
-                                        if ru { "Демо-режим" } else { "Demo Mode" }
-                                    } else if ru {
-                                        "Не подключена"
-                                    } else {
-                                        "Not connected"
-                                    };
-                                    ui.add(
-                                        egui::Label::new(egui::RichText::new(status_lbl).size(11.0).color(INK_2))
-                                            .truncate(),
-                                    );
-                                });
                             },
                         );
-
-                        if app.connected {
-                            if icon_square_button(ui, "sb_unplug", Icon::Unplug, 32.0)
-                                .on_hover_text(if ru { "Отключить" } else { "Disconnect" })
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if app.connected {
+                                if icon_square_button(ui, "sb_unplug", Icon::Unplug, 28.0)
+                                    .on_hover_text(if ru { "Отключить" } else { "Disconnect" })
+                                    .clicked()
+                                {
+                                    app.disconnect();
+                                }
+                            } else if icon_square_button(ui, "sb_plug", Icon::Plug, 28.0)
+                                .on_hover_text(if ru { "Подключить" } else { "Connect" })
                                 .clicked()
                             {
-                                app.disconnect();
+                                app.auto_connect();
                             }
-                        } else if icon_square_button(ui, "sb_plug", Icon::Plug, 32.0)
-                            .on_hover_text(if ru { "Подключить" } else { "Connect" })
-                            .clicked()
-                        {
-                            app.auto_connect();
-                        }
+                        });
                     });
 
                     // HFD metadata pills (USB/2.4G + Battery + Sleep/Disconnect)
@@ -501,7 +570,7 @@ fn show_sidebar(
                 ]
             };
 
-            let nav_max_h = (ui.available_height() - 108.0).max(80.0);
+            let nav_max_h = (ui.available_height() - 140.0).max(80.0);
             egui::ScrollArea::vertical()
                 .id_salt("sidebar_nav_scroll")
                 .max_height(nav_max_h)
@@ -540,24 +609,22 @@ fn show_sidebar(
 
             // 4. .sidebar__foot + tray/demo controls
             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                ui.label(
-                    egui::RichText::new(if ru {
-                        "Неофициальный драйвер • AGPL-3.0"
-                    } else {
-                        "Not affiliated with AJAZZ • AGPL-3.0"
-                    })
-                    .size(11.0)
-                    .color(INK_3),
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(if ru {
+                            "Неофициальный драйвер • AGPL-3.0"
+                        } else {
+                            "Not affiliated with AJAZZ • AGPL-3.0"
+                        })
+                        .size(12.0)
+                        .color(INK_3),
+                    )
+                    .wrap(),
                 );
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     ui_icon(ui, Icon::Github, 14.0, INK_2);
-                    ui.label(
-                        egui::RichText::new("v0.3 BETA • Native Rust")
-                            .size(11.5)
-                            .color(INK_2)
-                            .strong(),
-                    );
+                    ui.label(text_semibold(format!("{APP_VERSION} • Native Rust"), 12.0).color(INK_2));
                 });
                 ui.add_space(4.0);
                 let foot_sep = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover()).0;
@@ -606,7 +673,7 @@ fn sidebar_nav_button(
 ) {
     let active = enabled && app.tab == tab_id;
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 36.0), if enabled { Sense::click() } else { Sense::hover() });
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 38.0), if enabled { Sense::click() } else { Sense::hover() });
     if resp.hovered() && enabled {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -674,10 +741,14 @@ fn sidebar_nav_button(
         icon_col,
     );
     painter.text(
-        Pos2::new(draw_r.left() + 34.0, draw_r.center().y),
+        Pos2::new(draw_r.left() + 35.0, draw_r.center().y),
         egui::Align2::LEFT_CENTER,
         label,
-        egui::FontId::proportional(13.5),
+        if active {
+            font_semibold(14.0)
+        } else {
+            egui::FontId::proportional(14.0)
+        },
         text_col,
     );
 
@@ -735,7 +806,8 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
     let ru = app.lang == Lang::Ru;
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.vertical_centered(|ui| {
-            ui.set_max_width(820.0);
+            let max_w = ui.available_width().min(820.0);
+            ui.set_max_width(max_w);
             ui.add_space(10.0);
 
             // Dim offline keyboard render matching ConnectScreen (`dim: true`)
@@ -763,21 +835,25 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
             show_board(ui, "connect_dim_board", &state);
             ui.add_space(12.0);
 
-            ui.label(
-                egui::RichText::new(if ru {
-                    "Подключите вашу AJAZZ AK820"
-                } else {
-                    "Connect your AJAZZ AK820"
-                })
-                .size(26.0)
-                .strong()
-                .color(INK),
+            ui.add(
+                egui::Label::new(
+                    text_bold(
+                        if ru {
+                            "Подключите вашу AJAZZ AK820"
+                        } else {
+                            "Connect your AJAZZ AK820"
+                        },
+                        24.0,
+                    )
+                    .color(INK),
+                )
+                .wrap(),
             );
             ui.add_space(10.0);
 
             // .connect__steps numbered circles 1 & 2
             ui.vertical(|ui| {
-                ui.set_max_width(540.0);
+                ui.set_max_width(ui.available_width().min(540.0));
                 let steps = [
                     (
                         1,
@@ -806,11 +882,11 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
                             b_rect.center(),
                             egui::Align2::CENTER_CENTER,
                             num.to_string(),
-                            egui::FontId::proportional(11.5),
+                            font_semibold(12.0),
                             Color32::WHITE,
                         );
                         ui_icon(ui, ic, 15.0, INK_2);
-                        ui.label(egui::RichText::new(txt).size(13.5).color(INK_2));
+                        ui.add(egui::Label::new(egui::RichText::new(txt).size(14.0).color(INK_2)).wrap());
                     });
                 }
             });
@@ -853,7 +929,7 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
 
             // .connect__demo-model pill switcher
             ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new(if ru { "Модель в демо:" } else { "Demo model:" }).size(13.0).color(INK_2));
+                ui.label(egui::RichText::new(if ru { "Модель в демо:" } else { "Demo model:" }).size(13.5).color(INK_2));
                 let cur_idx = if app.settings.demo_model == DemoModel::Ak820maxHe { 0 } else { 1 };
                 if let Some(next) = sliding_segmented(
                     ui,
@@ -879,12 +955,15 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
                     ui.horizontal(|ui| {
                         ui_icon(ui, Icon::Usb, 15.0, MUSTARD_INK);
                         ui.label(
-                            egui::RichText::new(if ru {
-                                "Найденные совместимые HID-интерфейсы"
-                            } else {
-                                "Detected Compatible HID Interfaces"
-                            })
-                            .strong(),
+                            text_semibold(
+                                if ru {
+                                    "Найденные совместимые HID-интерфейсы"
+                                } else {
+                                    "Detected Compatible HID Interfaces"
+                                },
+                                14.5,
+                            )
+                            .color(INK),
                         );
                     });
                     ui.add_space(6.0);
@@ -892,32 +971,33 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
                     for choice in choices {
                         let info = &choice.candidate.info;
                         subtle_card_frame().show(ui, |ui| {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.vertical(|ui| {
-                                    ui.label(egui::RichText::new(&info.product_name).strong());
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{:04X}:{:04X} • UP=0x{:04X} • {}B{}",
-                                            info.vendor_id,
-                                            info.product_id,
-                                            info.usage_page.unwrap_or(0),
-                                            info.packet_size.unwrap_or(64),
-                                            if info.connect_type == Some(ConnectType::Dongle24g) {
-                                                " • 2.4G Wireless"
-                                            } else {
-                                                " • USB-C"
-                                            }
-                                        ))
-                                        .monospace()
-                                        .size(11.5)
-                                        .color(INK_2),
+                                    ui.add(egui::Label::new(text_semibold(&info.product_name, 13.5).color(INK)).wrap());
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!(
+                                                "{:04X}:{:04X} • UP=0x{:04X} • {}B{}",
+                                                info.vendor_id,
+                                                info.product_id,
+                                                info.usage_page.unwrap_or(0),
+                                                info.packet_size.unwrap_or(64),
+                                                if info.connect_type == Some(ConnectType::Dongle24g) {
+                                                    " • 2.4G Wireless"
+                                                } else {
+                                                    " • USB-C"
+                                                }
+                                            ))
+                                            .monospace()
+                                            .size(12.0)
+                                            .color(INK_2),
+                                        )
+                                        .wrap(),
                                     );
                                 });
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if primary_button(ui, if ru { "Выбрать" } else { "Connect" }).clicked() {
-                                        app.connect_path(choice.candidate.path.clone());
-                                    }
-                                });
+                                if primary_button(ui, if ru { "Выбрать" } else { "Connect" }).clicked() {
+                                    app.connect_path(choice.candidate.path.clone());
+                                }
                             });
                         });
                         ui.add_space(4.0);
@@ -930,10 +1010,11 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
             ui.horizontal(|ui| {
                 let resp = ui.add(
                     egui::Button::new(
-                        egui::RichText::new(if ru { "Клавиатура не находится?" } else { "Keyboard not showing up?" })
-                            .color(INK_2)
-                            .size(13.0)
-                            .strong(),
+                        text_semibold(
+                            if ru { "Клавиатура не находится?" } else { "Keyboard not showing up?" },
+                            13.5,
+                        )
+                        .color(INK_2),
                     )
                     .fill(Color32::TRANSPARENT)
                     .stroke(Stroke::NONE),
@@ -965,7 +1046,7 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
                         ]
                     };
                     for tip in tips {
-                        ui.label(egui::RichText::new(format!("•  {tip}")).size(12.5).color(INK_2));
+                        ui.add(egui::Label::new(egui::RichText::new(format!("•  {tip}")).size(13.0).color(INK_2)).wrap());
                     }
                 });
             }
@@ -1018,41 +1099,39 @@ pub fn show_stage_topbar(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
             pill_badge_icon(ui, Some(Icon::Lightbulb), &format!("{mode_txt} · {hex}"), SURFACE, INK_2, LINE);
         }
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let snd_lbl = if ru {
-                if app.key_sound { "Звук клавиш: Вкл" } else { "Звук клавиш" }
-            } else if app.key_sound {
-                "Key sound: On"
-            } else {
-                "Key sound"
-            };
-            let fill = if app.key_sound { MUSTARD_2 } else { SURFACE };
-            let border = if app.key_sound { Color32::from_rgb(0xEC, 0xD6, 0x8A) } else { LINE };
-            let col = if app.key_sound { MUSTARD_INK } else { INK_2 };
-            let resp = ui.add(
-                egui::Button::new(egui::RichText::new(snd_lbl).size(12.0).color(col).strong())
-                    .fill(fill)
-                    .stroke(Stroke::new(1.0_f32, border))
-                    .corner_radius(CornerRadius::same(99))
-                    .min_size(Vec2::new(0.0, 26.0)),
-            );
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        let snd_lbl = if ru {
+            if app.key_sound { "Звук клавиш: Вкл" } else { "Звук клавиш" }
+        } else if app.key_sound {
+            "Key sound: On"
+        } else {
+            "Key sound"
+        };
+        let fill = if app.key_sound { MUSTARD_2 } else { SURFACE };
+        let border = if app.key_sound { Color32::from_rgb(0xEC, 0xD6, 0x8A) } else { LINE };
+        let col = if app.key_sound { MUSTARD_INK } else { INK_2 };
+        let resp = ui.add(
+            egui::Button::new(text_semibold(snd_lbl, 12.0).color(col))
+                .fill(fill)
+                .stroke(Stroke::new(1.0_f32, border))
+                .corner_radius(CornerRadius::same(99))
+                .min_size(Vec2::new(0.0, 26.0)),
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            app.key_sound = !app.key_sound;
+            if app.key_sound {
+                app.thock.play_thock();
             }
-            if resp.clicked() {
-                app.key_sound = !app.key_sound;
-                if app.key_sound {
-                    app.thock.play_thock();
-                }
-                app.save_prefs();
-            }
-            ui_icon(
-                ui,
-                if app.key_sound { Icon::VolumeOn } else { Icon::VolumeOff },
-                14.0,
-                col,
-            );
-        });
+            app.save_prefs();
+        }
+        ui_icon(
+            ui,
+            if app.key_sound { Icon::VolumeOn } else { Icon::VolumeOff },
+            14.0,
+            col,
+        );
     });
     ui.add_space(6.0);
 }
@@ -1109,9 +1188,9 @@ fn show_toasts(ctx: &egui::Context, app: &mut AppState) {
                                 ui_icon(ui, ic, 18.0, ic_col);
                                 ui.vertical(|ui| {
                                     ui.set_width((toast_w - 86.0).max(120.0));
-                                    ui.label(egui::RichText::new(&t.title).size(13.0).strong().color(INK));
+                                    ui.label(text_semibold(&t.title, 13.5).color(INK));
                                     if let Some(det) = &t.detail {
-                                        ui.label(egui::RichText::new(det).size(12.0).color(INK_2));
+                                        ui.label(egui::RichText::new(det).size(12.5).color(INK_2));
                                     }
                                 });
                                 let close_r = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
@@ -1153,11 +1232,12 @@ fn main() {
         return;
     }
 
+    let app_title = format!("AK820 Driver {APP_VERSION}");
     let (rgba, w, h) = theme::generate_app_icon_rgba();
     let viewport = egui::ViewportBuilder::default()
-        .with_title("AK820 Driver v0.3 BETA")
-        .with_inner_size([1160.0, 760.0])
-        .with_min_inner_size([680.0, 480.0])
+        .with_title(&app_title)
+        .with_inner_size([1120.0, 720.0])
+        .with_min_inner_size([640.0, 460.0])
         .with_icon(egui::IconData {
             rgba,
             width: w,
@@ -1170,7 +1250,7 @@ fn main() {
     };
 
     let _ = eframe::run_native(
-        "AK820 Driver v0.3 BETA",
+        &app_title,
         options,
         Box::new(|cc| Ok(Box::new(Ak820DriverApp::new(cc)))),
     );

@@ -18,9 +18,10 @@ use crate::app_state::AppState;
 use crate::board_render::{key_id_for_domain, show_board, BoardRenderState};
 use crate::icons::{ui_icon, Icon};
 use crate::panels::hid_keys::{hid_key_combo, hid_usage_name, CONSUMER_KEYS, MOUSE_BUTTONS};
+use crate::panels::{card_heading, field_label, muted_note, section_heading, text_mono, text_semibold};
 use crate::theme::{
-    btn, card_frame, pill_badge_icon, segmented_item, sliding_segmented, subtle_card_frame,
-    toggle_switch, two_columns, BtnKind, DANGER_BG, DANGER_BORDER, INK_2, INK_3, MUSTARD,
+    btn, card_frame, labeled_toggle, pill_badge_icon, segmented_item, sliding_segmented,
+    subtle_card_frame, two_columns, BtnKind, DANGER_BG, DANGER_BORDER, INK, INK_2, MUSTARD,
     MUSTARD_2, MUSTARD_INK, OK, OK_BG, OK_BORDER, SURFACE_MUTED,
 };
 
@@ -154,18 +155,16 @@ fn show_hfd_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
         }
     });
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui_icon(ui, Icon::Layers, 15.0, INK_2);
         let cur_layer = if app.keys_layer_fn { 1 } else { 0 };
         let layer_lbls = if ru { ["Основной слой", "Fn-слой"] } else { ["Base Layer", "Fn Layer"] };
         if let Some(next) = sliding_segmented(ui, "hfd_layer_seg", cur_layer, &layer_lbls, true, false, app.reduce_motion) {
             app.keys_layer_fn = next == 1;
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if app.keys_layer_fn {
-                pill_badge_icon(ui, Some(Icon::Zap), "FN LAYER", MUSTARD_2, MUSTARD_INK, MUSTARD);
-            }
-        });
+        if app.keys_layer_fn {
+            pill_badge_icon(ui, Some(Icon::Zap), "FN LAYER", MUSTARD_2, MUSTARD_INK, MUSTARD);
+        }
     });
 
     ui.add_space(12.0);
@@ -174,22 +173,19 @@ fn show_hfd_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
         card_frame().show(ui, |ui| {
             let slot = app.keys_selected_slot.unwrap_or(29);
             let slot_name = get_max_key_by_slot(slot).map(|k| k.label).unwrap_or("Key");
-            ui.horizontal(|ui| {
-                ui_icon(ui, Icon::Keyboard, 15.0, MUSTARD_INK);
-                ui.label(
-                    egui::RichText::new(format!(
+            ui.horizontal_wrapped(|ui| {
+                ui_icon(ui, Icon::Keyboard, 16.0, MUSTARD_INK);
+                card_heading(
+                    ui,
+                    &format!(
                         "{}: {} (slot {slot})",
                         if ru { "Назначение" } else { "Binding" },
                         slot_name
-                    ))
-                    .size(15.0)
-                    .strong(),
+                    ),
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if btn(ui, Some(Icon::RotateCw), if ru { "По умолч." } else { "Default" }, BtnKind::Outline, 30.0).clicked() {
-                        app.set_hfd_binding(slot, app.keys_layer_fn, HfdKeyBinding::default());
-                    }
-                });
+                if btn(ui, Some(Icon::RotateCw), if ru { "По умолч." } else { "Default" }, BtnKind::Outline, 30.0).clicked() {
+                    app.set_hfd_binding(slot, app.keys_layer_fn, HfdKeyBinding::default());
+                }
             });
 
             let mut cur = app.hfd_binding(slot, app.keys_layer_fn);
@@ -244,14 +240,13 @@ fn show_hfd_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
             let mut updated = false;
             match cur.page {
                 HfdKeyPageType::Default => {
-                    ui.label(
-                        egui::RichText::new(if ru {
+                    muted_note(
+                        ui,
+                        if ru {
                             "Используется стандартная прошитая функция клавиши."
                         } else {
                             "Factory default key behaviour is active."
-                        })
-                        .size(12.5)
-                        .color(INK_2),
+                        },
                     );
                 }
                 HfdKeyPageType::Keyboard | HfdKeyPageType::Cb => {
@@ -266,7 +261,7 @@ fn show_hfd_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                     };
 
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(if ru { "Клавиша:" } else { "Key:" });
+                        field_label(ui, if ru { "Клавиша:" } else { "Key:" });
                         if hid_key_combo(ui, "hfd_bind_key", &mut kc) {
                             cur.key_code = Some(kc);
                             cur.value = Some(kc as u32);
@@ -275,7 +270,7 @@ fn show_hfd_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                         }
                     });
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(if ru { "Модификаторы:" } else { "Modifiers:" });
+                        field_label(ui, if ru { "Модификаторы:" } else { "Modifiers:" });
                         for &(hid_mod, name) in &[
                             (0xE0u8, "Ctrl"),
                             (0xE1u8, "Shift"),
@@ -351,13 +346,13 @@ fn show_hfd_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                 }
                 HfdKeyPageType::Macro => {
                     if app.he_profile.macros.is_empty() {
-                        ui.label(
-                            egui::RichText::new(if ru {
+                        muted_note(
+                            ui,
+                            if ru {
                                 "Сначала создайте макрос в разделе ниже."
                             } else {
                                 "Create a macro below first."
-                            })
-                            .color(INK_2),
+                            },
                         );
                     } else {
                         let mut mid = cur.macro_id.unwrap_or(0);
@@ -380,12 +375,19 @@ fn show_hfd_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                             });
                     }
                 }
-                _ => {
-                    ui.label(
-                        egui::RichText::new(format!("Advanced binding: {}", cur.page.as_str()))
-                            .size(12.5)
-                            .color(INK_2),
+                HfdKeyPageType::Func | HfdKeyPageType::FuncV2 => {
+                    let fn_id = cur.func_id.or(cur.value).unwrap_or(0);
+                    muted_note(
+                        ui,
+                        &if ru {
+                            format!("Системная / Fn функция: {} (0x{fn_id:X})", cur.page.as_str())
+                        } else {
+                            format!("System / Fn function: {} (0x{fn_id:X})", cur.page.as_str())
+                        },
                     );
+                }
+                _ => {
+                    muted_note(ui, &format!("Advanced binding: {}", cur.page.as_str()));
                 }
             }
             if updated {
@@ -432,14 +434,9 @@ fn show_hfd_macros(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
 
     ui.horizontal(|ui| {
         ui_icon(ui, Icon::Zap, 15.0, MUSTARD_INK);
-        ui.label(egui::RichText::new(if ru { "Макросы" } else { "Macros" }).size(14.5).strong());
+        section_heading(ui, if ru { "Макросы" } else { "Macros" });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                egui::RichText::new(format!("{used_bytes} / {max_bytes} B"))
-                    .monospace()
-                    .size(11.5)
-                    .color(INK_2),
-            );
+            ui.label(text_mono(format!("{used_bytes} / {max_bytes} B"), 12.5).color(INK_2));
         });
     });
 
@@ -512,19 +509,23 @@ fn show_hfd_macros(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
             {
                 let m = &mut app.he_profile.macros[app.selected_macro_idx];
                 ui.add_space(4.0);
-                egui::ScrollArea::vertical().max_height(130.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
                     let mut remove_idx = None;
                     for (a_idx, act) in m.actions.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(format!("#{}", a_idx + 1)).monospace().size(11.0).color(INK_3));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(text_mono(format!("#{}", a_idx + 1), 12.0).color(INK_2));
                             hid_key_combo(ui, ("mac_k", a_idx), &mut act.key_code);
                             let mut down = act.is_press;
-                            if ui.button(if down { "↓ Down" } else { "↑ Up" }).clicked() {
+                            if ui
+                                .button(text_semibold(if down { "↓ Down" } else { "↑ Up" }, 12.5).color(INK))
+                                .clicked()
+                            {
                                 down = !down;
                                 act.is_press = down;
                             }
                             ui.add(egui::DragValue::new(&mut act.delay).range(0..=5000).suffix("ms"));
-                            if ui.small_button("×").clicked() {
+                            if btn(ui, Some(Icon::Close), "", BtnKind::Ghost, 26.0).clicked() {
                                 remove_idx = Some(a_idx);
                             }
                         });
@@ -533,7 +534,7 @@ fn show_hfd_macros(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                         m.actions.remove(i);
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if btn(ui, Some(Icon::Plus), if ru { "Шаг" } else { "Step" }, BtnKind::Outline, 28.0).clicked() {
                         m.actions.push(HfdMacroAction {
                             delay: 20,
@@ -573,8 +574,8 @@ fn show_hfd_macros(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
 
 fn show_hfd_hardware_options(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     ui.horizontal(|ui| {
-        ui_icon(ui, Icon::Settings, 15.0, MUSTARD_INK);
-        ui.label(egui::RichText::new(if ru { "Параметры устройства" } else { "Hardware Options" }).size(15.0).strong());
+        ui_icon(ui, Icon::Settings, 16.0, MUSTARD_INK);
+        card_heading(ui, if ru { "Параметры устройства" } else { "Hardware Options" });
     });
     ui.add_space(8.0);
 
@@ -584,7 +585,7 @@ fn show_hfd_hardware_options(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     let mut changed = false;
 
     let cur_hz = if is_wireless { 1000 } else { hfd_report_rate_to_hz(gm.report_rate) };
-    ui.label(egui::RichText::new(if ru { "Частота опроса" } else { "Polling Rate" }).size(12.0).color(INK_2).strong());
+    field_label(ui, if ru { "Частота опроса" } else { "Polling Rate" });
     let cur_idx = HFD_STANDARD_REPORT_RATES.iter().position(|&h| h == cur_hz).unwrap_or(0);
     if is_wireless {
         pill_badge_icon(ui, Some(Icon::Radio), "1000 Hz (2.4G Limit)", SURFACE_MUTED, INK_2, MUSTARD_2);
@@ -604,32 +605,38 @@ fn show_hfd_hardware_options(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     ui.add_space(8.0);
     let mut locks: LockMask = decode_lock_mask(gm.game_mode);
     subtle_card_frame().show(ui, |ui| {
-        ui.horizontal(|ui| {
-            if toggle_switch(ui, &mut locks.is_disable_win_key).changed() { changed = true; }
-            ui.label(if ru { "Блокировка Win (Game Mode)" } else { "Win Key Lock" });
-        });
-        ui.horizontal(|ui| {
-            if toggle_switch(ui, &mut locks.is_disable_alt_tab).changed() { changed = true; }
-            ui.label(if ru { "Блокировать Alt + Tab" } else { "Disable Alt + Tab" });
-        });
-        ui.horizontal(|ui| {
-            if toggle_switch(ui, &mut locks.is_disable_alt_f4).changed() { changed = true; }
-            ui.label(if ru { "Блокировать Alt + F4" } else { "Disable Alt + F4" });
-        });
-        ui.horizontal(|ui| {
-            let mut nkro = gm.nkro_switch != 0;
-            if toggle_switch(ui, &mut nkro).changed() {
-                gm.nkro_switch = if nkro { 1 } else { 0 };
-                changed = true;
-            }
-            ui.label("N-Key Rollover (NKRO)");
-        });
+        if labeled_toggle(
+            ui,
+            &mut locks.is_disable_win_key,
+            if ru { "Блокировка Win (Game Mode)" } else { "Win Key Lock" },
+        ) {
+            changed = true;
+        }
+        if labeled_toggle(
+            ui,
+            &mut locks.is_disable_alt_tab,
+            if ru { "Блокировать Alt + Tab" } else { "Disable Alt + Tab" },
+        ) {
+            changed = true;
+        }
+        if labeled_toggle(
+            ui,
+            &mut locks.is_disable_alt_f4,
+            if ru { "Блокировать Alt + F4" } else { "Disable Alt + F4" },
+        ) {
+            changed = true;
+        }
+        let mut nkro = gm.nkro_switch != 0;
+        if labeled_toggle(ui, &mut nkro, "N-Key Rollover (NKRO)") {
+            gm.nkro_switch = if nkro { 1 } else { 0 };
+            changed = true;
+        }
     });
-    gm.game_mode = encode_lock_mask(locks);
+    gm.game_mode = (gm.game_mode & !0x07) | encode_lock_mask(locks);
 
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(if ru { "Раскладка ОС:" } else { "OS Mode:" }).size(12.5).color(INK_2).strong());
+    ui.horizontal_wrapped(|ui| {
+        field_label(ui, if ru { "Раскладка ОС:" } else { "OS Mode:" });
         if let Some(next) = sliding_segmented(
             ui,
             "hfd_os_seg",
@@ -645,8 +652,8 @@ fn show_hfd_hardware_options(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     });
 
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(if ru { "Таймер сна:" } else { "Sleep Timer:" }).size(12.5).color(INK_2).strong());
+    ui.horizontal_wrapped(|ui| {
+        field_label(ui, if ru { "Таймер сна:" } else { "Sleep Timer:" });
         let label = if gm.sleep_time == 0 {
             if ru { "Никогда".to_owned() } else { "Never".to_owned() }
         } else {
@@ -669,17 +676,29 @@ fn show_hfd_hardware_options(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     });
 
     ui.add_space(8.0);
-    if btn(ui, Some(Icon::Check), if ru { "Сохранить параметры" } else { "Save Hardware Options" }, BtnKind::Primary, 36.0).clicked() || changed {
-        if app.connected {
-            app.hid.send(HidCommand::HfdApplyGameMode(app.he_profile.game_mode.clone()));
+    let save_clicked = btn(
+        ui,
+        Some(Icon::Check),
+        if ru { "Сохранить параметры" } else { "Save Hardware Options" },
+        BtnKind::Primary,
+        36.0,
+    )
+    .clicked();
+    if save_clicked || changed {
+        app.apply_hfd_game_mode();
+        if !app.connected && save_clicked {
+            app.notify(
+                if ru { "Параметры устройства сохранены (демо)" } else { "Hardware options saved (demo)" },
+                false,
+            );
         }
-        app.save_current_he_profile();
     }
 
     ui.add_space(12.0);
     ui.separator();
     ui.add_space(6.0);
-    ui.label(egui::RichText::new(if ru { "Сброс настроек" } else { "Factory Reset" }).size(13.5).strong());
+    section_heading(ui, if ru { "Сброс настроек" } else { "Factory Reset" });
+    ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         for &(sub, lbl) in &[
             (hfd_reset_subcmd::KEYS, if ru { "Клавиши" } else { "Keys" }),
@@ -701,14 +720,19 @@ fn show_hfd_hardware_options(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
             .corner_radius(CornerRadius::same(10))
             .inner_margin(10)
             .show(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(if ru {
-                        "Подтвердите аппаратный сброс выбранного раздела:"
-                    } else {
-                        "Confirm hardware factory reset:"
-                    })
-                    .size(12.5)
-                    .strong(),
+                ui.add(
+                    egui::Label::new(
+                        text_semibold(
+                            if ru {
+                                "Подтвердите аппаратный сброс выбранного раздела:"
+                            } else {
+                                "Confirm hardware factory reset:"
+                            },
+                            13.0,
+                        )
+                        .color(INK),
+                    )
+                    .wrap(),
                 );
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -778,23 +802,21 @@ fn show_legacy_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
         }
     });
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui_icon(ui, Icon::Keyboard, 15.0, MUSTARD_INK);
-        ui.label(egui::RichText::new(if ru { "Клавиши и макросы (AK820)" } else { "Keys & Macros (AK820)" }).strong());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if btn(ui, Some(Icon::Download), if ru { "Считать с клавиатуры" } else { "Read Keymap" }, BtnKind::Outline, 32.0).clicked() && app.connected {
-                app.busy = Some("keymap".to_owned());
-                app.hid.send(HidCommand::ReadEvisionKeymap {
-                    family: app.family,
-                    report_id_mode: app.settings.report_id_mode,
-                });
-            }
-            if app.ev_keymap != app.ev_saved_keymap {
-                pill_badge_icon(ui, Some(Icon::CircleAlert), if ru { "Изменено" } else { "Modified" }, MUSTARD_2, MUSTARD_INK, MUSTARD);
-            } else {
-                pill_badge_icon(ui, Some(Icon::CircleCheck), if ru { "Синхронизировано" } else { "Synced" }, OK_BG, OK, OK_BORDER);
-            }
-        });
+    ui.horizontal_wrapped(|ui| {
+        ui_icon(ui, Icon::Keyboard, 16.0, MUSTARD_INK);
+        card_heading(ui, if ru { "Клавиши и макросы (AK820)" } else { "Keys & Macros (AK820)" });
+        if app.ev_keymap != app.ev_saved_keymap {
+            pill_badge_icon(ui, Some(Icon::CircleAlert), if ru { "Изменено" } else { "Modified" }, MUSTARD_2, MUSTARD_INK, MUSTARD);
+        } else {
+            pill_badge_icon(ui, Some(Icon::CircleCheck), if ru { "Синхронизировано" } else { "Synced" }, OK_BG, OK, OK_BORDER);
+        }
+        if btn(ui, Some(Icon::Download), if ru { "Считать с клавиатуры" } else { "Read Keymap" }, BtnKind::Outline, 32.0).clicked() && app.connected {
+            app.busy = Some("keymap".to_owned());
+            app.hid.send(HidCommand::ReadEvisionKeymap {
+                family: app.family,
+                report_id_mode: app.settings.report_id_mode,
+            });
+        }
     });
 
     ui.add_space(12.0);
@@ -802,11 +824,12 @@ fn show_legacy_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     two_columns(ui, 14.0, app, |ui, app| {
         card_frame().show(ui, |ui| {
             let slot = app.ev_selected_key.unwrap_or(0) as usize;
-            ui.label(egui::RichText::new(format!("{} (slot {slot})", if ru { "Переназначение" } else { "Remap Key" })).size(14.5).strong());
+            card_heading(ui, &format!("{} (slot {slot})", if ru { "Переназначение" } else { "Remap Key" }));
+            ui.add_space(6.0);
             if slot < app.ev_keymap.len() {
                 let mut kc = app.ev_keymap[slot][0];
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(if ru { "Назначить HID:" } else { "Target HID:" });
+                    field_label(ui, if ru { "Назначить HID:" } else { "Target HID:" });
                     if hid_key_combo(ui, "ev_remap_combo", &mut kc) {
                         app.ev_keymap[slot] = [kc, 0, 0];
                     }
@@ -841,7 +864,9 @@ fn show_legacy_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
 
             ui.add_space(12.0);
             ui.separator();
-            ui.label(egui::RichText::new(if ru { "Текстовый макрос (до 20 симв.)" } else { "Text Macro (max 20 chars)" }).size(14.0).strong());
+            ui.add_space(4.0);
+            section_heading(ui, if ru { "Текстовый макрос (до 20 симв.)" } else { "Text Macro (max 20 chars)" });
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 let w = 170.0_f32.min((ui.available_width() - 90.0).max(90.0));
                 ui.add_sized([w, 28.0], egui::TextEdit::singleline(&mut app.ev_macro_text).char_limit(20));
@@ -864,21 +889,28 @@ fn show_legacy_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
         });
     }, |ui, app| {
         card_frame().show(ui, |ui| {
-            ui.label(egui::RichText::new(if ru { "Параметры AK820" } else { "AK820 Options" }).size(14.5).strong());
+            card_heading(ui, if ru { "Параметры AK820" } else { "AK820 Options" });
+            ui.add_space(6.0);
             let mut opts = app.ev_options;
             let mut changed = false;
             subtle_card_frame().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if toggle_switch(ui, &mut opts.win_lock).changed() { changed = true; }
-                    ui.label(if ru { "Блокировать клавишу Win" } else { "Win Key Lock" });
-                });
-                ui.horizontal(|ui| {
-                    if toggle_switch(ui, &mut opts.wasd_swap).changed() { changed = true; }
-                    ui.label(if ru { "Поменять WASD <-> Стрелки" } else { "Swap WASD <-> Arrows" });
-                });
+                if labeled_toggle(
+                    ui,
+                    &mut opts.win_lock,
+                    if ru { "Блокировать клавишу Win" } else { "Win Key Lock" },
+                ) {
+                    changed = true;
+                }
+                if labeled_toggle(
+                    ui,
+                    &mut opts.wasd_swap,
+                    if ru { "Поменять WASD <-> Стрелки" } else { "Swap WASD <-> Arrows" },
+                ) {
+                    changed = true;
+                }
             });
             ui.add_space(6.0);
-            ui.label(egui::RichText::new(if ru { "Частота опроса:" } else { "Polling Rate:" }).size(12.5).color(INK_2).strong());
+            field_label(ui, if ru { "Частота опроса:" } else { "Polling Rate:" });
             if let Some(next) = sliding_segmented(
                 ui,
                 "ev_poll_seg",

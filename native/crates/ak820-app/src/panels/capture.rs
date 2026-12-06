@@ -6,6 +6,7 @@ use eframe::egui::{self, Color32};
 
 use crate::app_state::{AppState, CaptureFilter};
 use crate::icons::{ui_icon, Icon};
+use crate::panels::{card_heading, muted_note, text_mono, text_semibold};
 use crate::theme::{
     btn, card_frame, pill_badge_icon, sliding_segmented, subtle_card_frame, two_columns, BtnKind,
     INK, INK_2, INK_3, MUSTARD_2, OK, OK_BG, OK_BORDER, WARN, WARN_BG, WARN_BORDER,
@@ -62,11 +63,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
     card_frame().show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui_icon(ui, Icon::Activity, 16.0, INK);
-            ui.label(
-                egui::RichText::new(if ru { "Захват HID-пакетов" } else { "HID Packet Capture" })
-                    .size(15.0)
-                    .strong(),
-            );
+            card_heading(ui, if ru { "Захват HID-пакетов" } else { "HID Packet Capture" });
             ui.add_space(10.0);
 
             let f_idx = match app.capture_filter {
@@ -85,8 +82,9 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
 
             ui.add_space(6.0);
             ui_icon(ui, Icon::Search, 14.0, INK_3);
+            let search_w = 170.0_f32.min((ui.available_width() - 40.0).max(90.0));
             ui.add_sized(
-                [170.0, 28.0],
+                [search_w, 28.0],
                 egui::TextEdit::singleline(&mut app.capture_query)
                     .hint_text(if ru { "Поиск hex / cmd…" } else { "Filter hex / cmd…" })
                     .font(egui::TextStyle::Monospace),
@@ -95,36 +93,34 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
                 app.capture_query.clear();
             }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if btn(ui, Some(Icon::Trash), if ru { "Очистить" } else { "Clear" }, BtnKind::Danger, 32.0).clicked() {
-                    app.hid.logger.clear();
-                    app.capture_selected_id = None;
-                }
-                if btn(ui, Some(Icon::Download), if ru { "Экспорт JSON" } else { "Export JSON" }, BtnKind::Outline, 32.0).clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("JSON", &["json"])
-                        .set_file_name("ak820-capture.json")
-                        .save_file()
-                    {
-                        let json_rows: Vec<serde_json::Value> = all_entries
-                            .iter()
-                            .map(|e| {
-                                serde_json::json!({
-                                    "id": e.id,
-                                    "timestampMs": e.timestamp_ms,
-                                    "dir": if e.dir == PacketDirection::Out { "out" } else { "in" },
-                                    "transport": format!("{:?}", e.transport).to_lowercase(),
-                                    "reportId": e.report_id,
-                                    "hex": hex_dump(&e.data),
-                                })
+            if btn(ui, Some(Icon::Download), if ru { "Экспорт JSON" } else { "Export JSON" }, BtnKind::Outline, 32.0).clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("JSON", &["json"])
+                    .set_file_name("ak820-capture.json")
+                    .save_file()
+                {
+                    let json_rows: Vec<serde_json::Value> = all_entries
+                        .iter()
+                        .map(|e| {
+                            serde_json::json!({
+                                "id": e.id,
+                                "timestampMs": e.timestamp_ms,
+                                "dir": if e.dir == PacketDirection::Out { "out" } else { "in" },
+                                "transport": format!("{:?}", e.transport).to_lowercase(),
+                                "reportId": e.report_id,
+                                "hex": hex_dump(&e.data),
                             })
-                            .collect();
-                        if let Ok(raw) = serde_json::to_string_pretty(&json_rows) {
-                            let _ = std::fs::write(path, raw);
-                        }
+                        })
+                        .collect();
+                    if let Ok(raw) = serde_json::to_string_pretty(&json_rows) {
+                        let _ = std::fs::write(path, raw);
                     }
                 }
-            });
+            }
+            if btn(ui, Some(Icon::Trash), if ru { "Очистить" } else { "Clear" }, BtnKind::Danger, 32.0).clicked() {
+                app.hid.logger.clear();
+                app.capture_selected_id = None;
+            }
         });
 
         ui.add_space(10.0);
@@ -148,13 +144,13 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
             .collect();
 
         if filtered.is_empty() {
-            ui.label(
-                egui::RichText::new(if ru {
+            muted_note(
+                ui,
+                if ru {
                     "Пакеты появятся здесь после обмена данными с клавиатурой."
                 } else {
                     "Captured HID packets will appear here once hardware I/O occurs."
-                })
-                .color(INK_3),
+                },
             );
             return;
         }
@@ -187,18 +183,18 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
                         let resp = egui::Frame::NONE
                             .fill(bg)
                             .corner_radius(7)
-                            .inner_margin(egui::Margin::symmetric(8, 5))
+                            .inner_margin(egui::Margin::symmetric(10, 6))
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(format!("#{}", entry.id)).monospace().size(11.5).color(INK_3));
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(text_mono(format!("#{}", entry.id), 12.0).color(INK_2));
                                     if entry.dir == PacketDirection::Out {
                                         pill_badge_icon(ui, Some(Icon::ArrowUp), dir_txt, WARN_BG, WARN, WARN_BORDER);
                                     } else {
                                         pill_badge_icon(ui, Some(Icon::ArrowDown), dir_txt, OK_BG, OK, OK_BORDER);
                                     }
-                                    ui.label(egui::RichText::new(tr_txt).monospace().size(11.0).color(INK_2));
-                                    ui.label(egui::RichText::new(format!("RID=0x{:02X}", entry.report_id)).monospace().size(11.0).color(INK_2));
-                                    ui.label(egui::RichText::new(describe_packet(entry)).monospace().size(11.5).color(INK));
+                                    ui.label(text_mono(tr_txt, 12.0).color(INK_2));
+                                    ui.label(text_mono(format!("RID=0x{:02X}", entry.report_id), 12.0).color(INK_2));
+                                    ui.label(text_mono(describe_packet(entry), 12.5).color(INK));
                                 });
                             })
                             .response
@@ -211,23 +207,23 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
         }, |ui, (_, selected_entry)| {
             subtle_card_frame().show(ui, |ui| {
                 if let Some(entry) = selected_entry.clone() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(
-                            egui::RichText::new(format!(
-                                "#{} • {} • RID 0x{:02X} • {} B",
-                                entry.id,
-                                describe_packet(&entry),
-                                entry.report_id,
-                                entry.data.len()
-                            ))
-                            .size(12.5)
-                            .strong(),
+                            text_semibold(
+                                format!(
+                                    "#{} • {} • RID 0x{:02X} • {} B",
+                                    entry.id,
+                                    describe_packet(&entry),
+                                    entry.report_id,
+                                    entry.data.len()
+                                ),
+                                13.0,
+                            )
+                            .color(INK),
                         );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if btn(ui, Some(Icon::Upload), if ru { "Копировать Hex" } else { "Copy Hex" }, BtnKind::Outline, 28.0).clicked() {
-                                ui.ctx().copy_text(hex_dump(&entry.data));
-                            }
-                        });
+                        if btn(ui, Some(Icon::Upload), if ru { "Копировать Hex" } else { "Copy Hex" }, BtnKind::Outline, 28.0).clicked() {
+                            ui.ctx().copy_text(hex_dump(&entry.data));
+                        }
                     });
                     ui.add_space(6.0);
                     let mut hex_str = format_hex_table(&entry.data);

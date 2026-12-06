@@ -9,9 +9,10 @@ use crate::app_state::AppState;
 use crate::board_render::{show_board, BoardRenderState};
 use crate::color_picker::color_picker;
 use crate::icons::{evision_mode_icon, hfd_mode_icon, ui_icon, Icon};
+use crate::panels::{card_heading, field_label, text_semibold};
 use crate::theme::{
     btn, card_frame, effect_tile, pill_badge_icon, primary_button, sliding_icon_segmented,
-    sliding_segmented, toggle_switch, BtnKind, INK, INK_2, INK_3, LINE, OK, OK_BG, OK_BORDER,
+    sliding_segmented, toggle_switch, BtnKind, INK, INK_2, LINE, OK, OK_BG, OK_BORDER,
     SURFACE_2, WARN, WARN_BG, WARN_BORDER,
 };
 
@@ -75,7 +76,7 @@ fn split_lighting_columns(
     draw_controls: impl FnOnce(&mut egui::Ui, &mut AppState, f32),
 ) {
     let avail = ui.available_width();
-    if avail < 600.0 {
+    if avail < 640.0 {
         ui.vertical(|ui| {
             ui.set_width(avail);
             draw_modes(ui, app, avail);
@@ -84,7 +85,7 @@ fn split_lighting_columns(
         });
         return;
     }
-    let controls_w = 336.0_f32.min((avail * 0.42).max(260.0));
+    let controls_w = 336.0_f32.min((avail * 0.42).max(288.0));
     let modes_w = (avail - controls_w - 14.0).max(240.0);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
@@ -107,6 +108,54 @@ fn split_lighting_columns(
     });
 }
 
+fn draw_effect_header(ui: &mut egui::Ui, ru: bool, mode_count: usize) {
+    ui.horizontal(|ui| {
+        ui_icon(ui, Icon::Sparkles, 16.0, INK);
+        card_heading(ui, if ru { "Эффект" } else { "Effect" });
+        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                egui::RichText::new(if ru {
+                    format!("Эффектов: {mode_count}")
+                } else {
+                    format!("{mode_count} modes")
+                })
+                .size(12.5)
+                .color(INK_2),
+            );
+        });
+    });
+    ui.add_space(8.0);
+}
+
+fn draw_colour_header(ui: &mut egui::Ui, ru: bool, random_active: bool) {
+    ui.horizontal(|ui| {
+        field_label(ui, if ru { "Цвет" } else { "Colour" });
+        if random_active {
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    text_semibold(
+                        if ru { "Случайный активен" } else { "Random active" },
+                        12.5,
+                    )
+                    .color(INK_2),
+                );
+            });
+        }
+    });
+    ui.add_space(4.0);
+}
+
+fn draw_control_row_label(ui: &mut egui::Ui, text: &str) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(84.0, 34.0),
+        Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_width(84.0);
+            field_label(ui, text);
+        },
+    );
+}
+
 fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     split_lighting_columns(
         ui,
@@ -116,29 +165,12 @@ fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                 let inner_w = (modes_w - 32.0).max(160.0);
                 ui.set_width(inner_w);
 
-                    ui.horizontal(|ui| {
-                        ui_icon(ui, Icon::Sparkles, 15.0, INK);
-                        ui.label(
-                            egui::RichText::new(if ru { "Эффект" } else { "Effect" })
-                                .size(15.0)
-                                .strong(),
-                        );
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(if ru {
-                                    format!("Эффектов: {}", HFD_LED_MODES.len())
-                                } else {
-                                    format!("{} modes", HFD_LED_MODES.len())
-                                })
-                                .size(12.0)
-                                .color(INK_2),
-                            );
-                        });
-                    });
-                    ui.add_space(8.0);
+                    draw_effect_header(ui, ru, HFD_LED_MODES.len());
 
-                    let col_count = (((inner_w + 6.0) / 118.0).floor() as usize).clamp(2, 6);
-                    let tile_w = (inner_w - (col_count as f32 - 1.0) * 6.0) / col_count as f32;
+                    let divisor = if ru { 150.0 } else { 122.0 };
+                    let max_cols = if ru { 5 } else { 6 };
+                    let col_count = (((inner_w + 6.0) / divisor).floor() as usize).clamp(2, max_cols);
+                    let tile_w = ((inner_w - (col_count as f32 - 1.0) * 6.0) / col_count as f32).max(76.0);
 
                     let ordered_modes: Vec<_> = HFD_LED_MODES
                         .iter()
@@ -192,12 +224,7 @@ fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                     ui.separator();
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            egui::RichText::new(if ru { "Профили" } else { "Profiles" })
-                                .size(12.0)
-                                .color(INK_2)
-                                .strong(),
-                        );
+                        field_label(ui, if ru { "Профили" } else { "Profiles" });
                         for prof in app.he_profiles.iter().take(3).cloned().collect::<Vec<_>>() {
                             let dot = Color32::from_rgb(
                                 prof.lighting.red,
@@ -206,9 +233,7 @@ fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                             );
                             let chip_resp = ui.add(
                                 egui::Button::new(
-                                    egui::RichText::new(format!("   {}", prof.name))
-                                        .size(12.5)
-                                        .color(INK),
+                                    text_semibold(format!("   {}", prof.name), 12.5).color(INK),
                                 )
                                 .fill(SURFACE_2)
                                 .stroke(Stroke::new(1.0_f32, LINE))
@@ -233,36 +258,36 @@ fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                         {
                             app.set_tab(TabId::Profiles);
                         }
-
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            if primary_button(
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if primary_button(
+                            ui,
+                            if ru { "Применить сейчас" } else { "Apply Now" },
+                        )
+                        .clicked()
+                        {
+                            app.apply_hfd_led_now();
+                        }
+                        if app.hfd_led_dirty_at.is_some() {
+                            pill_badge_icon(
                                 ui,
-                                if ru { "Применить сейчас" } else { "Apply Now" },
-                            )
-                            .clicked()
-                            {
-                                app.apply_hfd_led_now();
-                            }
-                            if app.hfd_led_dirty_at.is_some() {
-                                pill_badge_icon(
-                                    ui,
-                                    Some(Icon::RotateCw),
-                                    if ru { "Отправка…" } else { "Applying…" },
-                                    WARN_BG,
-                                    WARN,
-                                    WARN_BORDER,
-                                );
-                            } else if app.connected {
-                                pill_badge_icon(
-                                    ui,
-                                    Some(Icon::CircleCheck),
-                                    if ru { "Синхронизировано" } else { "Synced" },
-                                    OK_BG,
-                                    OK,
-                                    OK_BORDER,
-                                );
-                            }
-                        });
+                                Some(Icon::RotateCw),
+                                if ru { "Отправка…" } else { "Applying…" },
+                                WARN_BG,
+                                WARN,
+                                WARN_BORDER,
+                            );
+                        } else if app.connected {
+                            pill_badge_icon(
+                                ui,
+                                Some(Icon::CircleCheck),
+                                if ru { "Синхронизировано" } else { "Synced" },
+                                OK_BG,
+                                OK,
+                                OK_BORDER,
+                            );
+                        }
                     });
                 });
             },
@@ -272,28 +297,7 @@ fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                 ui.set_width(inner_w);
                 let mut dirty = false;
 
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(if ru { "Цвет" } else { "Colour" })
-                                .size(12.0)
-                                .color(INK_2)
-                                .strong(),
-                        );
-                        if app.he_profile.lighting.color_mode != 0 {
-                            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(
-                                    egui::RichText::new(if ru {
-                                        "Случайный активен"
-                                    } else {
-                                        "Random active"
-                                    })
-                                    .size(11.5)
-                                    .color(INK_3),
-                                );
-                            });
-                        }
-                    });
-                    ui.add_space(4.0);
+                    draw_colour_header(ui, ru, app.he_profile.lighting.color_mode != 0);
                     let mut primary = [
                         app.he_profile.lighting.red,
                         app.he_profile.lighting.green,
@@ -309,15 +313,9 @@ fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
 
                     if app.he_profile.lighting.mode == HFD_LED_HEARTBEAT_MODE {
                         ui.add_space(6.0);
-                        ui.label(
-                            egui::RichText::new(if ru {
-                                "Второй цвет"
-                            } else {
-                                "Secondary Colour"
-                            })
-                            .size(12.0)
-                            .color(INK_2)
-                            .strong(),
+                        field_label(
+                            ui,
+                            if ru { "Второй цвет" } else { "Secondary Colour" },
                         );
                         let mut sec = [
                             app.he_profile.lighting.secondary_red,
@@ -332,15 +330,7 @@ fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                         }
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            ui.add_sized(
-                                Vec2::new(72.0, 20.0),
-                                egui::Label::new(
-                                    egui::RichText::new(if ru { "Подрежим" } else { "Sub-mode" })
-                                        .size(12.0)
-                                        .color(INK_2)
-                                        .strong(),
-                                ),
-                            );
+                            draw_control_row_label(ui, if ru { "Подрежим" } else { "Sub-mode" });
                             let sel =
                                 (app.he_profile.lighting.driver_setting.saturating_sub(1) as usize)
                                     .min(3);
@@ -361,15 +351,7 @@ fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
 
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        ui.add_sized(
-                            Vec2::new(72.0, 20.0),
-                            egui::Label::new(
-                                egui::RichText::new(if ru { "Яркость" } else { "Brightness" })
-                                    .size(12.0)
-                                    .color(INK_2)
-                                    .strong(),
-                            ),
-                        );
+                        draw_control_row_label(ui, if ru { "Яркость" } else { "Brightness" });
                         let sel =
                             (app.he_profile.lighting.brightness.saturating_sub(1) as usize).min(4);
                         if let Some(next) = sliding_segmented(
@@ -390,15 +372,7 @@ fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                         matches!(app.he_profile.lighting.mode, 0 | 1 | HFD_LED_CUSTOM_MODE);
                     ui.add_enabled_ui(!motion_disabled, |ui| {
                         ui.horizontal(|ui| {
-                            ui.add_sized(
-                                Vec2::new(72.0, 20.0),
-                                egui::Label::new(
-                                    egui::RichText::new(if ru { "Скорость" } else { "Speed" })
-                                        .size(12.0)
-                                        .color(INK_2)
-                                        .strong(),
-                                ),
-                            );
+                            draw_control_row_label(ui, if ru { "Скорость" } else { "Speed" });
                             let sel =
                                 (app.he_profile.lighting.speed.saturating_sub(1) as usize).min(4);
                             if let Some(next) = sliding_segmented(
@@ -416,19 +390,7 @@ fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                         });
 
                         ui.horizontal(|ui| {
-                            ui.add_sized(
-                                Vec2::new(72.0, 20.0),
-                                egui::Label::new(
-                                    egui::RichText::new(if ru {
-                                        "Направл."
-                                    } else {
-                                        "Direction"
-                                    })
-                                    .size(12.0)
-                                    .color(INK_2)
-                                    .strong(),
-                                ),
-                            );
+                            draw_control_row_label(ui, if ru { "Направл." } else { "Direction" });
                             let sel = (app.he_profile.lighting.direction as usize).min(3);
                             if let Some(next) = sliding_icon_segmented(
                                 ui,
@@ -449,7 +411,7 @@ fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                     });
 
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let mut rainbow = app.he_profile.lighting.color_mode != 0;
                         if toggle_switch(ui, &mut rainbow).changed() {
                             app.he_profile.lighting.color_mode = if rainbow { 1 } else { 0 };
@@ -462,7 +424,8 @@ fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                             } else {
                                 "Random colours"
                             })
-                            .size(13.0),
+                            .size(14.0)
+                            .color(INK),
                         );
                     });
 
@@ -470,19 +433,7 @@ fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                         if pos_val > 0 {
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
-                                ui.add_sized(
-                                    Vec2::new(72.0, 20.0),
-                                    egui::Label::new(
-                                        egui::RichText::new(if ru {
-                                            "Зона"
-                                        } else {
-                                            "Zone"
-                                        })
-                                        .size(12.0)
-                                        .color(INK_2)
-                                        .strong(),
-                                    ),
-                                );
+                                draw_control_row_label(ui, if ru { "Зона" } else { "Zone" });
                                 let codes = [3u8, 1, 2, 4];
                                 let cur_idx = codes.iter().position(|&c| c == pos_val).unwrap_or(0);
                                 let labels: [&str; 4] = if ru {
@@ -496,17 +447,12 @@ fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                                     cur_idx,
                                     &labels,
                                     false,
-                                    true,
+                                    false,
                                     app.reduce_motion,
                                 ) {
                                     app.he_profile.game_mode.light_position_control =
                                         Some(codes[next]);
-                                    if app.connected {
-                                        app.hid.send(HidCommand::HfdApplyGameMode(
-                                            app.he_profile.game_mode.clone(),
-                                        ));
-                                    }
-                                    app.save_current_he_profile();
+                                    app.apply_hfd_game_mode();
                                 }
                             });
                         }
@@ -532,29 +478,12 @@ fn show_evision_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                 let inner_w = (modes_w - 32.0).max(160.0);
                 ui.set_width(inner_w);
 
-                    ui.horizontal(|ui| {
-                        ui_icon(ui, Icon::Sparkles, 15.0, INK);
-                        ui.label(
-                            egui::RichText::new(if ru { "Эффект" } else { "Effect" })
-                                .size(15.0)
-                                .strong(),
-                        );
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(if ru {
-                                    format!("Эффектов: {}", DEFAULT_MODE_ORDER.len())
-                                } else {
-                                    format!("{} modes", DEFAULT_MODE_ORDER.len())
-                                })
-                                .size(12.0)
-                                .color(INK_2),
-                            );
-                        });
-                    });
-                    ui.add_space(8.0);
+                    draw_effect_header(ui, ru, DEFAULT_MODE_ORDER.len());
 
-                    let col_count = (((inner_w + 6.0) / 118.0).floor() as usize).clamp(2, 6);
-                    let tile_w = (inner_w - (col_count as f32 - 1.0) * 6.0) / col_count as f32;
+                    let divisor = if ru { 150.0 } else { 122.0 };
+                    let max_cols = if ru { 5 } else { 6 };
+                    let col_count = (((inner_w + 6.0) / divisor).floor() as usize).clamp(2, max_cols);
+                    let tile_w = ((inner_w - (col_count as f32 - 1.0) * 6.0) / col_count as f32).max(76.0);
 
                     egui::Grid::new("ev_modes_grid")
                         .num_columns(col_count)
@@ -590,19 +519,12 @@ fn show_evision_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                     ui.separator();
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            egui::RichText::new(if ru { "Профили" } else { "Profiles" })
-                                .size(12.0)
-                                .color(INK_2)
-                                .strong(),
-                        );
+                        field_label(ui, if ru { "Профили" } else { "Profiles" });
                         for prof in app.ev_profiles.iter().take(4).cloned().collect::<Vec<_>>() {
                             let dot = Color32::from_rgb(prof.r, prof.g, prof.b);
                             let chip_resp = ui.add(
                                 egui::Button::new(
-                                    egui::RichText::new(format!("   {}", prof.name))
-                                        .size(12.5)
-                                        .color(INK),
+                                    text_semibold(format!("   {}", prof.name), 12.5).color(INK),
                                 )
                                 .fill(SURFACE_2)
                                 .stroke(Stroke::new(1.0_f32, LINE))
@@ -633,56 +555,56 @@ fn show_evision_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                         {
                             app.set_tab(TabId::Profiles);
                         }
-
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            let apply_lbl = if ru {
-                                "Применить (Ctrl+Enter)"
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let apply_lbl = if ru {
+                            "Применить (Ctrl+Enter)"
+                        } else {
+                            "Apply Lighting (Ctrl+Enter)"
+                        };
+                        if btn(ui, Some(Icon::Check), apply_lbl, BtnKind::Primary, 36.0)
+                            .clicked()
+                            || apply_shortcut
+                        {
+                            if app.connected {
+                                app.busy = Some("lighting".to_owned());
+                                app.hid.send(HidCommand::ApplyEvisionLighting {
+                                    lighting: app.ev_lighting,
+                                    family: app.family,
+                                    report_id_mode: app.settings.report_id_mode,
+                                });
                             } else {
-                                "Apply Lighting (Ctrl+Enter)"
-                            };
-                            if btn(ui, Some(Icon::Check), apply_lbl, BtnKind::Primary, 36.0)
-                                .clicked()
-                                || apply_shortcut
-                            {
-                                if app.connected {
-                                    app.busy = Some("lighting".to_owned());
-                                    app.hid.send(HidCommand::ApplyEvisionLighting {
-                                        lighting: app.ev_lighting,
-                                        family: app.family,
-                                        report_id_mode: app.settings.report_id_mode,
-                                    });
-                                } else {
-                                    app.ev_applied_lighting = app.ev_lighting;
-                                    app.notify(
-                                        if ru {
-                                            "Превью обновлено (демо)"
-                                        } else {
-                                            "Demo lighting updated"
-                                        },
-                                        false,
-                                    );
-                                }
-                            }
-                            if dirty {
-                                pill_badge_icon(
-                                    ui,
-                                    Some(Icon::CircleAlert),
-                                    if ru { "Не применено" } else { "Pending" },
-                                    WARN_BG,
-                                    WARN,
-                                    WARN_BORDER,
-                                );
-                            } else {
-                                pill_badge_icon(
-                                    ui,
-                                    Some(Icon::CircleCheck),
-                                    if ru { "Синхронизировано" } else { "Synced" },
-                                    OK_BG,
-                                    OK,
-                                    OK_BORDER,
+                                app.ev_applied_lighting = app.ev_lighting;
+                                app.notify(
+                                    if ru {
+                                        "Превью обновлено (демо)"
+                                    } else {
+                                        "Demo lighting updated"
+                                    },
+                                    false,
                                 );
                             }
-                        });
+                        }
+                        if dirty {
+                            pill_badge_icon(
+                                ui,
+                                Some(Icon::CircleAlert),
+                                if ru { "Не применено" } else { "Pending" },
+                                WARN_BG,
+                                WARN,
+                                WARN_BORDER,
+                            );
+                        } else {
+                            pill_badge_icon(
+                                ui,
+                                Some(Icon::CircleCheck),
+                                if ru { "Синхронизировано" } else { "Synced" },
+                                OK_BG,
+                                OK,
+                                OK_BORDER,
+                            );
+                        }
                     });
                 });
         },
@@ -691,28 +613,7 @@ fn show_evision_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                 let inner_w = (controls_w - 32.0).max(160.0);
                 ui.set_width(inner_w);
 
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(if ru { "Цвет" } else { "Colour" })
-                                .size(12.0)
-                                .color(INK_2)
-                                .strong(),
-                        );
-                        if app.ev_lighting.rainbow {
-                            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(
-                                    egui::RichText::new(if ru {
-                                        "Случайный активен"
-                                    } else {
-                                        "Random active"
-                                    })
-                                    .size(11.5)
-                                    .color(INK_3),
-                                );
-                            });
-                        }
-                    });
-                    ui.add_space(4.0);
+                    draw_colour_header(ui, ru, app.ev_lighting.rainbow);
                     let mut c = [app.ev_lighting.r, app.ev_lighting.g, app.ev_lighting.b];
                     if color_picker(ui, "ev_cp", &mut c, None) {
                         app.ev_lighting.r = c[0];
@@ -723,15 +624,7 @@ fn show_evision_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
 
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        ui.add_sized(
-                            Vec2::new(72.0, 20.0),
-                            egui::Label::new(
-                                egui::RichText::new(if ru { "Яркость" } else { "Brightness" })
-                                    .size(12.0)
-                                    .color(INK_2)
-                                    .strong(),
-                            ),
-                        );
+                        draw_control_row_label(ui, if ru { "Яркость" } else { "Brightness" });
                         let sel = (app.ev_lighting.brightness as usize).min(MAX_BRIGHTNESS as usize);
                         let off_lbl = if ru { "Выкл" } else { "Off" };
                         if let Some(next) = sliding_segmented(
@@ -740,7 +633,7 @@ fn show_evision_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                             sel,
                             &[off_lbl, "1", "2", "3", "4"],
                             false,
-                            true,
+                            false,
                             app.reduce_motion,
                         ) {
                             app.ev_lighting.brightness = next as u8;
@@ -750,15 +643,7 @@ fn show_evision_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                     let is_static = app.ev_lighting.mode == MODE_STATIC;
                     ui.add_enabled_ui(!is_static, |ui| {
                         ui.horizontal(|ui| {
-                            ui.add_sized(
-                                Vec2::new(72.0, 20.0),
-                                egui::Label::new(
-                                    egui::RichText::new(if ru { "Скорость" } else { "Speed" })
-                                        .size(12.0)
-                                        .color(INK_2)
-                                        .strong(),
-                                ),
-                            );
+                            draw_control_row_label(ui, if ru { "Скорость" } else { "Speed" });
                             let ui_speed = (MAX_SPEED + 1)
                                 .saturating_sub(app.ev_lighting.speed.min(MAX_SPEED));
                             let sel = (ui_speed.saturating_sub(1) as usize).min(4);
@@ -776,19 +661,7 @@ fn show_evision_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                             }
                         });
                         ui.horizontal(|ui| {
-                            ui.add_sized(
-                                Vec2::new(72.0, 20.0),
-                                egui::Label::new(
-                                    egui::RichText::new(if ru {
-                                        "Направл."
-                                    } else {
-                                        "Direction"
-                                    })
-                                    .size(12.0)
-                                    .color(INK_2)
-                                    .strong(),
-                                ),
-                            );
+                            draw_control_row_label(ui, if ru { "Направл." } else { "Direction" });
                             let sel = if app.ev_lighting.direction == 1 { 1 } else { 0 };
                             if let Some(next) = sliding_icon_segmented(
                                 ui,
@@ -803,7 +676,7 @@ fn show_evision_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                     });
 
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         toggle_switch(ui, &mut app.ev_lighting.rainbow);
                         ui_icon(ui, Icon::Shuffle, 14.0, INK_2);
                     ui.label(
@@ -812,7 +685,8 @@ fn show_evision_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                         } else {
                             "Random colours"
                         })
-                        .size(13.0),
+                        .size(14.0)
+                        .color(INK),
                     );
                 });
             });
