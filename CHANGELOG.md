@@ -8,11 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **GitHub Self-Updater:** Checks `releases/latest` at startup via WinHTTP (plus a manual **Check for Updates** button in Settings), downloads a newer `AJAZZy.exe` beside the running binary, validates PE signature and size, atomically swaps binaries, removes the old executable, and relaunches.
 - **Auto-Connect on Startup:** Automatically probes and connects to a detected supported keyboard at launch, falling back to the landing connect screen only if none can be connected.
 - **Bundled Inter Typography:** Embedded `Inter-Regular`, `Inter-Medium`, and `Inter-SemiBold` (`assets/fonts/`) for consistent, crisp, non-pixelated font rendering across all Windows setups without external system font dependencies.
 
 ### Fixed
 
+- **Severe UI Lag (~5 FPS Frame Stall):** Resolved window `HWND` in O(1) via `HasWindowHandle` and fixed the stale `find_app_hwnd()` title match (`"AJAZZy"`), eliminating per-frame `EnumWindows` scans (~200–300 ms → ~0.13 ms per frame), and added `PacketLogger::len()` to avoid cloning packet logs every frame.
 - **Responsive Multi-Tab Layout & Window Centering:** Centered the initial window on the active monitor work area, locked UI scale consistency, wrapped controls cleanly on resize across tabs, fixed 2-row sidebar brand/device header alignment (and removed redundant `"Native Driver"` subtitle), and widened Russian lighting effect tiles so names do not clip.
 - **System Tray Restore:** Fixed restoring the main window from the Windows tray using explicit HWND show/restore + foreground topmost toggle.
 - **AK820 MAX ULTRA HE Key Functions & Options:** Fixed mouse wheel bindings (`mouse_type = 3`) and `Alt+F4` / Windows lock option synchronization in Hardware Options.
