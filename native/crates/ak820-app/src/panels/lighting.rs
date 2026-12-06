@@ -68,23 +68,53 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
     }
 }
 
-fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
+fn split_lighting_columns(
+    ui: &mut egui::Ui,
+    app: &mut AppState,
+    draw_modes: impl FnOnce(&mut egui::Ui, &mut AppState, f32),
+    draw_controls: impl FnOnce(&mut egui::Ui, &mut AppState, f32),
+) {
     let avail = ui.available_width();
-    let controls_w = 336.0_f32.min((avail * 0.42).max(290.0));
-    let modes_w = (avail - controls_w - 14.0).max(280.0);
-
+    if avail < 600.0 {
+        ui.vertical(|ui| {
+            ui.set_width(avail);
+            draw_modes(ui, app, avail);
+            ui.add_space(14.0);
+            draw_controls(ui, app, avail);
+        });
+        return;
+    }
+    let controls_w = 336.0_f32.min((avail * 0.42).max(260.0));
+    let modes_w = (avail - controls_w - 14.0).max(240.0);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
-
-        // Left: Effects Grid Card (explicit top_down layout!)
         ui.allocate_ui_with_layout(
             Vec2::new(modes_w, 0.0),
             Layout::top_down(egui::Align::LEFT),
             |ui| {
                 ui.set_width(modes_w);
-                card_frame().show(ui, |ui| {
-                    let inner_w = (modes_w - 32.0).max(200.0);
-                    ui.set_width(inner_w);
+                draw_modes(ui, app, modes_w);
+            },
+        );
+        ui.allocate_ui_with_layout(
+            Vec2::new(controls_w, 0.0),
+            Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                ui.set_width(controls_w);
+                draw_controls(ui, app, controls_w);
+            },
+        );
+    });
+}
+
+fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
+    split_lighting_columns(
+        ui,
+        app,
+        |ui, app, modes_w| {
+            card_frame().show(ui, |ui| {
+                let inner_w = (modes_w - 32.0).max(160.0);
+                ui.set_width(inner_w);
 
                     ui.horizontal(|ui| {
                         ui_icon(ui, Icon::Sparkles, 15.0, INK);
@@ -236,18 +266,11 @@ fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                     });
                 });
             },
-        );
-
-        // Right: Controls Card (explicit top_down layout!)
-        ui.allocate_ui_with_layout(
-            Vec2::new(controls_w, 0.0),
-            Layout::top_down(egui::Align::LEFT),
-            |ui| {
-                ui.set_width(controls_w);
-                card_frame().show(ui, |ui| {
-                    let inner_w = (controls_w - 32.0).max(240.0);
-                    ui.set_width(inner_w);
-                    let mut dirty = false;
+        |ui, app, controls_w| {
+            card_frame().show(ui, |ui| {
+                let inner_w = (controls_w - 32.0).max(160.0);
+                ui.set_width(inner_w);
+                let mut dirty = false;
 
                     ui.horizontal(|ui| {
                         ui.label(
@@ -493,30 +516,21 @@ fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                         app.mark_hfd_led_dirty();
                     }
                 });
-            },
-        );
-    });
+        },
+    );
 }
 
 fn show_evision_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     let apply_shortcut = ui.input(|i| i.modifiers.ctrl && i.key_pressed(Key::Enter));
     let dirty = app.ev_lighting != app.ev_applied_lighting;
 
-    let avail = ui.available_width();
-    let controls_w = 336.0_f32.min((avail * 0.42).max(290.0));
-    let modes_w = (avail - controls_w - 14.0).max(280.0);
-
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 14.0;
-
-        ui.allocate_ui_with_layout(
-            Vec2::new(modes_w, 0.0),
-            Layout::top_down(egui::Align::LEFT),
-            |ui| {
-                ui.set_width(modes_w);
-                card_frame().show(ui, |ui| {
-                    let inner_w = (modes_w - 32.0).max(200.0);
-                    ui.set_width(inner_w);
+    split_lighting_columns(
+        ui,
+        app,
+        |ui, app, modes_w| {
+            card_frame().show(ui, |ui| {
+                let inner_w = (modes_w - 32.0).max(160.0);
+                ui.set_width(inner_w);
 
                     ui.horizontal(|ui| {
                         ui_icon(ui, Icon::Sparkles, 15.0, INK);
@@ -671,17 +685,11 @@ fn show_evision_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                         });
                     });
                 });
-            },
-        );
-
-        ui.allocate_ui_with_layout(
-            Vec2::new(controls_w, 0.0),
-            Layout::top_down(egui::Align::LEFT),
-            |ui| {
-                ui.set_width(controls_w);
-                card_frame().show(ui, |ui| {
-                    let inner_w = (controls_w - 32.0).max(240.0);
-                    ui.set_width(inner_w);
+        },
+        |ui, app, controls_w| {
+            card_frame().show(ui, |ui| {
+                let inner_w = (controls_w - 32.0).max(160.0);
+                ui.set_width(inner_w);
 
                     ui.horizontal(|ui| {
                         ui.label(
@@ -798,17 +806,16 @@ fn show_evision_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                     ui.horizontal(|ui| {
                         toggle_switch(ui, &mut app.ev_lighting.rainbow);
                         ui_icon(ui, Icon::Shuffle, 14.0, INK_2);
-                        ui.label(
-                            egui::RichText::new(if ru {
-                                "Случайный цвет"
-                            } else {
-                                "Random colours"
-                            })
-                            .size(13.0),
-                        );
-                    });
+                    ui.label(
+                        egui::RichText::new(if ru {
+                            "Случайный цвет"
+                        } else {
+                            "Random colours"
+                        })
+                        .size(13.0),
+                    );
                 });
-            },
-        );
-    });
+            });
+        },
+    );
 }

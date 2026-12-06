@@ -144,10 +144,11 @@ pub fn color_picker(
                     .shadow(panel_shadow())
                     .inner_margin(12)
                     .show(ui, |ui| {
-                        ui.set_width(254.0);
+                        let pop_w = 254.0_f32.min((ui.ctx().screen_rect().width() - 32.0).max(180.0));
+                        ui.set_width(pop_w);
                         let (mut h, mut s, mut v) = rgb_to_hsv(rgb[0], rgb[1], rgb[2]);
 
-                        let area_size = Vec2::new(254.0, 148.0);
+                        let area_size = Vec2::new(pop_w, 148.0);
                         let (sv_rect, sv_resp) = ui.allocate_exact_size(area_size, Sense::click_and_drag());
                         if sv_resp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
@@ -174,7 +175,7 @@ pub fn color_picker(
 
                         ui.add_space(10.0);
 
-                        let hue_size = Vec2::new(254.0, 12.0);
+                        let hue_size = Vec2::new(pop_w, 12.0);
                         let (hue_rect, hue_resp) =
                             ui.allocate_exact_size(hue_size, Sense::click_and_drag());
                         if hue_resp.hovered() {
@@ -216,8 +217,10 @@ pub fn color_picker(
 
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 5.0;
+                            let hex_w = (pop_w * 0.31).max(60.0);
+                            let chan_w = ((pop_w - hex_w - 15.0) / 3.0).max(32.0);
                             let hex_edit = ui.add_sized(
-                                [78.0, 30.0],
+                                [hex_w, 30.0],
                                 egui::TextEdit::singleline(&mut hex_str)
                                     .font(egui::TextStyle::Monospace),
                             );
@@ -235,7 +238,7 @@ pub fn color_picker(
                                 let mut val = rgb[idx] as u32;
                                 if ui
                                     .add_sized(
-                                        [50.0, 30.0],
+                                        [chan_w, 30.0],
                                         egui::DragValue::new(&mut val).range(0..=255).speed(1.0),
                                     )
                                     .changed()

@@ -33,18 +33,66 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
     }
 }
 
+fn cb_modifier_short(code: u8) -> Option<&'static str> {
+    match code {
+        0xE0 => Some("Ctrl"),
+        0xE1 => Some("Shf"),
+        0xE2 => Some("Alt"),
+        0xE3 => Some("Win"),
+        0xE4 => Some("RCtr"),
+        0xE5 => Some("RShf"),
+        0xE6 => Some("RAlt"),
+        0xE7 => Some("RWin"),
+        _ => None,
+    }
+}
+
+fn normalize_cb_modifiers(cur: &HfdKeyBinding) -> Vec<u8> {
+    let mut mods: Vec<u8> = Vec::with_capacity(2);
+    for raw in [cur.mod1, cur.mod2, cur.param1, cur.param2].into_iter().flatten() {
+        if (0xE0..=0xE7).contains(&raw) {
+            if !mods.contains(&raw) && mods.len() < 2 {
+                mods.push(raw);
+            }
+        } else if (1..=15).contains(&raw) {
+            // Migrate legacy bitmask values saved by older versions to HID modifier usages.
+            for (bit, hid) in [(0x01, 0xE0u8), (0x02, 0xE1), (0x04, 0xE2), (0x08, 0xE3)] {
+                if (raw & bit) != 0 && !mods.contains(&hid) && mods.len() < 2 {
+                    mods.push(hid);
+                }
+            }
+        }
+    }
+    mods
+}
+
 fn binding_badge(b: &HfdKeyBinding) -> Option<String> {
     match b.page {
         HfdKeyPageType::Default => None,
         HfdKeyPageType::Keyboard => Some(
             b.key_code
+                .or(b.value.map(|v| v as u8))
                 .map(hid_usage_name)
                 .unwrap_or_else(|| "KEY".to_owned()),
         ),
         HfdKeyPageType::Mouse => Some("MSE".to_owned()),
         HfdKeyPageType::ConsumerKey => Some("MED".to_owned()),
         HfdKeyPageType::Macro => Some(format!("M{}", b.macro_id.unwrap_or(0) + 1)),
-        HfdKeyPageType::Cb => Some("FN+".to_owned()),
+        HfdKeyPageType::Cb => {
+            let mut parts: Vec<String> = normalize_cb_modifiers(b)
+                .into_iter()
+                .filter_map(|m| cb_modifier_short(m).map(str::to_owned))
+                .collect();
+            let kc = b.key_code.or(b.value.map(|v| v as u8)).unwrap_or(0);
+            if kc != 0 {
+                parts.push(hid_usage_name(kc));
+            }
+            if parts.is_empty() {
+                Some("CB".to_owned())
+            } else {
+                Some(parts.join("+"))
+            }
+        }
         other => Some(other.as_str().to_owned()),
     }
 }
@@ -64,7 +112,7 @@ fn show_hfd_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
         if let Some(b) = map.get(&slot) {
             if b.page != HfdKeyPageType::Default {
                 if let Some(bg) = binding_badge(b) {
-                    let short: String = bg.chars().take(5).collect();
+                    let short: String = bg.chars().take(7).collect();
                     subs.insert(slot, short);
                 }
                 if b.page.is_advanced() {
@@ -170,8 +218,16 @@ fn show_hfd_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                     3 => HfdKeyPageType::ConsumerKey,
                     _ => HfdKeyPageType::Macro,
                 };
-                if cur.page == HfdKeyPageType::Keyboard && cur.key_code.is_none() {
-                    cur.key_code = Some(0x04);
+                if cur.page == HfdKeyPageType::Keyboard {
+                    if cur.key_code.is_none() {
+                        cur.key_code = Some(0x04);
+                    }
+                    cur.value = cur.key_code.map(|k| k as u32);
+                    cur.mod1 = None;
+                    cur.mod2 = None;
+                    cur.param1 = None;
+                    cur.param2 = None;
+                    cur.param3 = None;
                 } else if cur.page == HfdKeyPageType::Mouse && cur.mouse_type.is_none() {
                     cur.mouse_type = Some(1);
                     cur.mouse_value = Some(1);
@@ -199,26 +255,56 @@ fn show_hfd_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                     );
                 }
                 HfdKeyPageType::Keyboard | HfdKeyPageType::Cb => {
-                    let mut kc = cur.key_code.unwrap_or(0x04);
-                    ui.horizontal(|ui| {
+                    let mut kc = cur
+                        .key_code
+                        .or(cur.value.map(|v| v as u8))
+                        .unwrap_or(0x04);
+                    let mut mods = if cur.page == HfdKeyPageType::Cb {
+                        normalize_cb_modifiers(&cur)
+                    } else {
+                        Vec::new()
+                    };
+
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(if ru { "Клавиша:" } else { "Key:" });
                         if hid_key_combo(ui, "hfd_bind_key", &mut kc) {
                             cur.key_code = Some(kc);
+                            cur.value = Some(kc as u32);
+                            cur.param3 = Some(kc);
                             updated = true;
                         }
                     });
-                    let mut m1 = cur.mod1.unwrap_or(0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(if ru { "Модификаторы:" } else { "Modifiers:" });
-                        for &(bit, name) in &[(0x01, "Ctrl"), (0x02, "Shift"), (0x04, "Alt"), (0x08, "Win")] {
-                            let mut has = (m1 & bit) != 0;
+                        for &(hid_mod, name) in &[
+                            (0xE0u8, "Ctrl"),
+                            (0xE1u8, "Shift"),
+                            (0xE2u8, "Alt"),
+                            (0xE3u8, "Win"),
+                        ] {
+                            let mut has = mods.contains(&hid_mod);
                             if ui.checkbox(&mut has, name).changed() {
-                                if has { m1 |= bit; } else { m1 &= !bit; }
-                                cur.mod1 = if m1 != 0 { Some(m1) } else { None };
-                                cur.page = if m1 != 0 {
-                                    HfdKeyPageType::Cb
+                                if has {
+                                    if !mods.contains(&hid_mod) {
+                                        if mods.len() >= 2 {
+                                            mods.pop();
+                                        }
+                                        mods.push(hid_mod);
+                                    }
                                 } else {
+                                    mods.retain(|&m| m != hid_mod);
+                                }
+                                cur.mod1 = mods.first().copied();
+                                cur.mod2 = mods.get(1).copied();
+                                cur.param1 = cur.mod1;
+                                cur.param2 = cur.mod2;
+                                cur.key_code = Some(kc);
+                                cur.value = Some(kc as u32);
+                                cur.param3 = Some(kc);
+                                cur.page = if mods.is_empty() {
                                     HfdKeyPageType::Keyboard
+                                } else {
+                                    HfdKeyPageType::Cb
                                 };
                                 updated = true;
                             }
@@ -367,8 +453,9 @@ fn show_hfd_macros(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     }
     ui.add_space(4.0);
 
-    ui.horizontal(|ui| {
-        ui.add_sized([165.0, 30.0], egui::TextEdit::singleline(&mut app.macro_new_name).hint_text(if ru { "Имя макроса…" } else { "Macro name…" }));
+    ui.horizontal_wrapped(|ui| {
+        let w = 165.0_f32.min((ui.available_width() - 90.0).max(90.0));
+        ui.add_sized([w, 30.0], egui::TextEdit::singleline(&mut app.macro_new_name).hint_text(if ru { "Имя макроса…" } else { "Macro name…" }));
         if btn(ui, Some(Icon::Plus), if ru { "Добавить" } else { "Add" }, BtnKind::Outline, 30.0).clicked() && app.he_profile.macros.len() < HFD_MAX_MACROS {
             let next_id = (0..HFD_MAX_MACROS as u8)
                 .find(|id| !app.he_profile.macros.iter().any(|m| m.id == *id))
@@ -402,8 +489,9 @@ fn show_hfd_macros(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
 
         ui.add_space(4.0);
         subtle_card_frame().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.add_sized([160.0, 28.0], egui::TextEdit::singleline(&mut app.macro_gen_text).hint_text(if ru { "Текст -> шаги…" } else { "Text -> actions…" }));
+            ui.horizontal_wrapped(|ui| {
+                let w = 160.0_f32.min((ui.available_width() - 90.0).max(90.0));
+                ui.add_sized([w, 28.0], egui::TextEdit::singleline(&mut app.macro_gen_text).hint_text(if ru { "Текст -> шаги…" } else { "Text -> actions…" }));
                 ui.add(egui::DragValue::new(&mut app.macro_gen_delay).range(1..=1000).suffix(" ms"));
                 if btn(ui, Some(Icon::Plus), if ru { "Текст" } else { "Generate" }, BtnKind::Outline, 28.0).clicked() {
                     let evs = text_to_macro(&app.macro_gen_text, app.macro_gen_delay);
@@ -717,7 +805,7 @@ fn show_legacy_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
             ui.label(egui::RichText::new(format!("{} (slot {slot})", if ru { "Переназначение" } else { "Remap Key" })).size(14.5).strong());
             if slot < app.ev_keymap.len() {
                 let mut kc = app.ev_keymap[slot][0];
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(if ru { "Назначить HID:" } else { "Target HID:" });
                     if hid_key_combo(ui, "ev_remap_combo", &mut kc) {
                         app.ev_keymap[slot] = [kc, 0, 0];
@@ -754,8 +842,9 @@ fn show_legacy_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
             ui.add_space(12.0);
             ui.separator();
             ui.label(egui::RichText::new(if ru { "Текстовый макрос (до 20 симв.)" } else { "Text Macro (max 20 chars)" }).size(14.0).strong());
-            ui.horizontal(|ui| {
-                ui.add_sized([170.0, 28.0], egui::TextEdit::singleline(&mut app.ev_macro_text).char_limit(20));
+            ui.horizontal_wrapped(|ui| {
+                let w = 170.0_f32.min((ui.available_width() - 90.0).max(90.0));
+                ui.add_sized([w, 28.0], egui::TextEdit::singleline(&mut app.ev_macro_text).char_limit(20));
                 ui.add(egui::DragValue::new(&mut app.ev_macro_delay).range(5..=500).suffix(" ms"));
             });
             ui.add_space(4.0);

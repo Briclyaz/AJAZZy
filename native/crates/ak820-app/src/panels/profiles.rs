@@ -116,9 +116,10 @@ fn show_hfd_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
         });
 
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            let name_w = 220.0_f32.min((ui.available_width() - 20.0).max(120.0));
             ui.add_sized(
-                [220.0, 32.0],
+                [name_w, 32.0],
                 egui::TextEdit::singleline(&mut app.new_he_profile_name)
                     .hint_text(if ru { "Название нового профиля…" } else { "New profile name…" }),
             );
@@ -261,9 +262,10 @@ fn show_evision_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
         });
 
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            let name_w = 210.0_f32.min((ui.available_width() - 20.0).max(120.0));
             ui.add_sized(
-                [210.0, 32.0],
+                [name_w, 32.0],
                 egui::TextEdit::singleline(&mut app.ev_profile_name)
                     .hint_text(if ru { "Название профиля…" } else { "Profile name…" }),
             );

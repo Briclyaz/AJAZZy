@@ -7,9 +7,16 @@ mod icons;
 mod panels;
 mod theme;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, EnumWindows, GetWindow, GetWindowThreadProcessId, IsIconic,
+    IsWindow, PostMessageW, SetForegroundWindow, ShowWindow, GW_OWNER, SW_HIDE, SW_RESTORE,
+    SW_SHOW, WM_CLOSE,
+};
 
 use ak820_proto::i18n::{translate_hfd_mode_name, Lang};
 use ak820_proto::protocol::mode_name;
@@ -44,6 +51,90 @@ struct Ak820DriverApp {
     tray_rx: mpsc::Receiver<TrayAction>,
     force_quit: Arc<AtomicBool>,
     brand_icon_tex: egui::TextureHandle,
+    hwnd: Arc<AtomicIsize>,
+    initial_fit_done: bool,
+}
+
+fn find_app_hwnd() -> Option<isize> {
+    struct SearchData {
+        pid: u32,
+        found: isize,
+    }
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let data = &mut *(lparam.0 as *mut SearchData);
+        let mut proc_id = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut proc_id));
+        if proc_id == data.pid {
+            let owner = GetWindow(hwnd, GW_OWNER).ok();
+            if owner.is_none() || owner == Some(HWND(std::ptr::null_mut())) {
+                let mut buf = [0u16; 64];
+                let len = windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut buf);
+                let title = String::from_utf16_lossy(&buf[..len as usize]);
+                if title.contains("AK820") {
+                    data.found = hwnd.0 as isize;
+                    return BOOL(0);
+                }
+            }
+        }
+        BOOL(1)
+    }
+    let mut data = SearchData {
+        pid: std::process::id(),
+        found: 0,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut data as *mut SearchData as isize));
+    }
+    if data.found != 0 {
+        Some(data.found)
+    } else {
+        None
+    }
+}
+
+fn ensure_hwnd(hwnd_atom: &AtomicIsize) -> Option<HWND> {
+    let mut raw = hwnd_atom.load(Ordering::SeqCst);
+    if raw == 0 || !unsafe { IsWindow(HWND(raw as *mut std::ffi::c_void)).as_bool() } {
+        if let Some(found) = find_app_hwnd() {
+            hwnd_atom.store(found, Ordering::SeqCst);
+            raw = found;
+        } else {
+            raw = 0;
+        }
+    }
+    if raw != 0 {
+        Some(HWND(raw as *mut std::ffi::c_void))
+    } else {
+        None
+    }
+}
+
+fn win32_show_and_focus(hwnd_atom: &AtomicIsize, ctx: &egui::Context) {
+    if let Some(hwnd) = ensure_hwnd(hwnd_atom) {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(ViewportCommand::Focus);
+    ctx.request_repaint();
+}
+
+fn win32_hide_to_tray(hwnd_atom: &AtomicIsize, ctx: &egui::Context) {
+    let hwnd = ensure_hwnd(hwnd_atom);
+    ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+    if let Some(hwnd) = hwnd {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+    ctx.request_repaint();
 }
 
 impl Ak820DriverApp {
@@ -60,7 +151,8 @@ impl Ak820DriverApp {
 
         let (tray_tx, tray_rx) = mpsc::channel();
         let force_quit = Arc::new(AtomicBool::new(false));
-        let tray = setup_tray(&cc.egui_ctx, tray_tx, force_quit.clone());
+        let hwnd = Arc::new(AtomicIsize::new(find_app_hwnd().unwrap_or(0)));
+        let tray = setup_tray(&cc.egui_ctx, tray_tx, force_quit.clone(), hwnd.clone());
 
         Self {
             state: AppState::new(&cc.egui_ctx),
@@ -68,6 +160,8 @@ impl Ak820DriverApp {
             tray_rx,
             force_quit,
             brand_icon_tex,
+            hwnd,
+            initial_fit_done: false,
         }
     }
 }
@@ -76,6 +170,7 @@ fn setup_tray(
     ctx: &egui::Context,
     tray_tx: mpsc::Sender<TrayAction>,
     force_quit: Arc<AtomicBool>,
+    hwnd_atom: Arc<AtomicIsize>,
 ) -> Option<TrayIcon> {
     let (rgba, w, h) = theme::generate_app_icon_rgba();
     let icon = TrayIconAsset::from_rgba(rgba, w, h).ok()?;
@@ -96,6 +191,7 @@ fn setup_tray(
 
     let ctx_click = ctx.clone();
     let tx_click = tray_tx.clone();
+    let hwnd_click = hwnd_atom.clone();
     TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
         let should_open = matches!(
             ev,
@@ -110,30 +206,30 @@ fn setup_tray(
         );
         if should_open {
             let _ = tx_click.send(TrayAction::Show);
-            ctx_click.send_viewport_cmd(ViewportCommand::Visible(true));
-            ctx_click.send_viewport_cmd(ViewportCommand::Minimized(false));
-            ctx_click.send_viewport_cmd(ViewportCommand::Focus);
-            ctx_click.request_repaint();
+            win32_show_and_focus(&hwnd_click, &ctx_click);
         }
     }));
 
     let ctx_menu = ctx.clone();
     let tx_menu = tray_tx;
     let fq = force_quit;
+    let hwnd_menu = hwnd_atom;
     MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
         if ev.id == id_show {
             let _ = tx_menu.send(TrayAction::Show);
-            ctx_menu.send_viewport_cmd(ViewportCommand::Visible(true));
-            ctx_menu.send_viewport_cmd(ViewportCommand::Minimized(false));
-            ctx_menu.send_viewport_cmd(ViewportCommand::Focus);
-            ctx_menu.request_repaint();
+            win32_show_and_focus(&hwnd_menu, &ctx_menu);
         } else if ev.id == id_hide {
             let _ = tx_menu.send(TrayAction::Hide);
-            ctx_menu.send_viewport_cmd(ViewportCommand::Visible(false));
-            ctx_menu.request_repaint();
+            win32_hide_to_tray(&hwnd_menu, &ctx_menu);
         } else if ev.id == id_quit {
             fq.store(true, Ordering::SeqCst);
             let _ = tx_menu.send(TrayAction::Quit);
+            if let Some(hwnd) = ensure_hwnd(&hwnd_menu) {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                    let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
             ctx_menu.send_viewport_cmd(ViewportCommand::Close);
             ctx_menu.request_repaint();
         }
@@ -150,17 +246,48 @@ fn setup_tray(
 
 impl eframe::App for Ak820DriverApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.hwnd.load(Ordering::SeqCst) == 0 {
+            if let Some(found) = find_app_hwnd() {
+                self.hwnd.store(found, Ordering::SeqCst);
+            }
+        }
+
+        if !self.initial_fit_done {
+            self.initial_fit_done = true;
+            if let Some(mon) = ctx.input(|i| i.viewport().monitor_size) {
+                let win = ctx.input(|i| i.screen_rect().size()) * ctx.zoom_factor();
+                let max_w = (mon.x * 0.92).max(680.0);
+                let max_h = (mon.y * 0.90).max(480.0);
+                if win.x > max_w || win.y > max_h {
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
+                        win.x.min(max_w),
+                        win.y.min(max_h),
+                    )));
+                }
+            }
+        }
+
+        // Synchronously scale UI to fit window dimensions cleanly across screen sizes.
+        let cur_zoom = ctx.zoom_factor();
+        let raw_size = ctx.input(|i| i.screen_rect().size()) * cur_zoom;
+        if raw_size.x > 200.0 && raw_size.y > 200.0 {
+            let target_zoom = (raw_size.x / 1160.0)
+                .min(raw_size.y / 780.0)
+                .clamp(0.68, 1.35);
+            if (target_zoom - cur_zoom).abs() > 0.015 {
+                ctx.set_zoom_factor(target_zoom);
+            }
+        }
+
         self.state.poll_background_events(ctx);
 
         while let Ok(act) = self.tray_rx.try_recv() {
             match act {
                 TrayAction::Show => {
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    win32_show_and_focus(&self.hwnd, ctx);
                 }
                 TrayAction::Hide => {
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                    win32_hide_to_tray(&self.hwnd, ctx);
                 }
                 TrayAction::Quit => {
                     self.force_quit.store(true, Ordering::SeqCst);
@@ -175,10 +302,10 @@ impl eframe::App for Ak820DriverApp {
             && !self.force_quit.load(Ordering::SeqCst)
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            win32_hide_to_tray(&self.hwnd, ctx);
         }
 
-        show_sidebar(ctx, &mut self.state, &self.brand_icon_tex);
+        show_sidebar(ctx, &mut self.state, &self.brand_icon_tex, &self.hwnd);
         show_main_area(ctx, &mut self.state);
         show_toasts(ctx, &mut self.state);
     }
@@ -188,18 +315,24 @@ impl eframe::App for Ak820DriverApp {
     }
 }
 
-fn show_sidebar(ctx: &egui::Context, app: &mut AppState, brand_icon: &egui::TextureHandle) {
+fn show_sidebar(
+    ctx: &egui::Context,
+    app: &mut AppState,
+    brand_icon: &egui::TextureHandle,
+    hwnd: &AtomicIsize,
+) {
     let ru = app.lang == Lang::Ru;
     let active_workspace = app.is_active_workspace();
+    let sidebar_w = (ctx.screen_rect().width() * 0.21).clamp(204.0, 248.0);
 
     egui::SidePanel::left("sidebar")
         .resizable(false)
-        .exact_width(248.0)
+        .exact_width(sidebar_w)
         .show_separator_line(false)
         .frame(
             Frame::NONE
                 .fill(SURFACE)
-                .inner_margin(Margin::symmetric(14, 18)),
+                .inner_margin(Margin::symmetric(14, 16)),
         )
         .show(ctx, |ui| {
             // 1. .brand header with recognizable icon + compact EN/RU pill
@@ -236,14 +369,15 @@ fn show_sidebar(ctx: &egui::Context, app: &mut AppState, brand_icon: &egui::Text
             });
             ui.add_space(12.0);
 
-            // 2. .device mini-card (200px inner width: 54 + 8 + 98 + 8 + 32 = 200)
+            // 2. .device mini-card
             Frame::NONE
                 .fill(SURFACE_2)
                 .stroke(Stroke::new(1.0_f32, LINE))
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(10)
                 .show(ui, |ui| {
-                    ui.set_width(200.0);
+                    let card_inner_w = ui.available_width();
+                    let text_w = (card_inner_w - 54.0 - 32.0 - 16.0).max(56.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let (mini_r, _) = ui.allocate_exact_size(Vec2::new(54.0, 26.0), Sense::hover());
@@ -251,10 +385,10 @@ fn show_sidebar(ctx: &egui::Context, app: &mut AppState, brand_icon: &egui::Text
                         draw_mini_keyboard(ui.painter(), mini_r, is_max);
 
                         ui.allocate_ui_with_layout(
-                            Vec2::new(98.0, 34.0),
+                            Vec2::new(text_w, 34.0),
                             egui::Layout::top_down(egui::Align::LEFT),
                             |ui| {
-                                ui.set_width(98.0);
+                                ui.set_width(text_w);
                                 ui.spacing_mut().item_spacing.y = 2.0;
                                 let dev_name = app
                                     .device_info
@@ -367,35 +501,42 @@ fn show_sidebar(ctx: &egui::Context, app: &mut AppState, brand_icon: &egui::Text
                 ]
             };
 
-            for (tab_id, ic, lbl) in main_nav {
-                sidebar_nav_button(ui, app, tab_id, ic, lbl, active_workspace);
-            }
+            let nav_max_h = (ui.available_height() - 108.0).max(80.0);
+            egui::ScrollArea::vertical()
+                .id_salt("sidebar_nav_scroll")
+                .max_height(nav_max_h)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for (tab_id, ic, lbl) in main_nav {
+                        sidebar_nav_button(ui, app, tab_id, ic, lbl, active_workspace);
+                    }
 
-            // .nav__sep
-            ui.add_space(8.0);
-            let sep_r = ui.allocate_exact_size(Vec2::new(ui.available_width() - 16.0, 1.0), Sense::hover()).0;
-            ui.painter().line_segment([sep_r.left_center(), sep_r.right_center()], Stroke::new(1.0_f32, LINE));
-            ui.add_space(8.0);
+                    // .nav__sep
+                    ui.add_space(8.0);
+                    let sep_r = ui.allocate_exact_size(Vec2::new((ui.available_width() - 16.0).max(40.0), 1.0), Sense::hover()).0;
+                    ui.painter().line_segment([sep_r.left_center(), sep_r.right_center()], Stroke::new(1.0_f32, LINE));
+                    ui.add_space(8.0);
 
-            let cap_count = app.format_packets_count();
-            let cap_lbl = if cap_count > 0 {
-                format!("{} ({cap_count})", if ru { "Пакеты" } else { "Packet Capture" })
-            } else if ru {
-                "Захват пакетов".to_owned()
-            } else {
-                "Packet Capture".to_owned()
-            };
-            if app.settings.enable_capture || cap_count > 0 {
-                sidebar_nav_button(ui, app, TabId::Capture, Icon::Activity, &cap_lbl, active_workspace);
-            }
-            sidebar_nav_button(
-                ui,
-                app,
-                TabId::Settings,
-                Icon::Settings,
-                if ru { "Настройки" } else { "Settings" },
-                active_workspace,
-            );
+                    let cap_count = app.format_packets_count();
+                    let cap_lbl = if cap_count > 0 {
+                        format!("{} ({cap_count})", if ru { "Пакеты" } else { "Packet Capture" })
+                    } else if ru {
+                        "Захват пакетов".to_owned()
+                    } else {
+                        "Packet Capture".to_owned()
+                    };
+                    if app.settings.enable_capture || cap_count > 0 {
+                        sidebar_nav_button(ui, app, TabId::Capture, Icon::Activity, &cap_lbl, active_workspace);
+                    }
+                    sidebar_nav_button(
+                        ui,
+                        app,
+                        TabId::Settings,
+                        Icon::Settings,
+                        if ru { "Настройки" } else { "Settings" },
+                        active_workspace,
+                    );
+                });
 
             // 4. .sidebar__foot + tray/demo controls
             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
@@ -423,7 +564,7 @@ fn show_sidebar(ctx: &egui::Context, app: &mut AppState, brand_icon: &egui::Text
                 ui.painter().line_segment([foot_sep.left_center(), foot_sep.right_center()], Stroke::new(1.0_f32, LINE));
                 ui.add_space(6.0);
 
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if btn(
                         ui,
                         Some(Icon::Minimize),
@@ -433,7 +574,7 @@ fn show_sidebar(ctx: &egui::Context, app: &mut AppState, brand_icon: &egui::Text
                     )
                     .clicked()
                     {
-                        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                        win32_hide_to_tray(hwnd, ctx);
                     }
                     if app.demo_mode {
                         let next_model = if app.settings.demo_model == DemoModel::Ak820maxHe {
@@ -566,7 +707,8 @@ fn show_main_area(ctx: &egui::Context, app: &mut AppState) {
                     .id_salt(("panel_scroll", app.tab))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.set_max_width(1360.0);
+                        let max_w = ui.available_width().min(1360.0);
+                        ui.set_max_width(max_w);
                         match app.tab {
                             TabId::Lighting => panels::lighting::show(ui, app),
                             TabId::PerKey => panels::perkey::show(ui, app),
@@ -676,10 +818,7 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
             ui.add_space(12.0);
 
             // .connect__actions 44px CTA pills
-            ui.horizontal(|ui| {
-                let total_cta_w = 420.0;
-                let pad = ((ui.available_width() - total_cta_w) * 0.5).max(0.0);
-                ui.add_space(pad);
+            ui.horizontal_wrapped(|ui| {
                 if btn(
                     ui,
                     Some(Icon::Plug),
@@ -713,9 +852,7 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
             ui.add_space(10.0);
 
             // .connect__demo-model pill switcher
-            ui.horizontal(|ui| {
-                let pad = ((ui.available_width() - 400.0) * 0.5).max(0.0);
-                ui.add_space(pad);
+            ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new(if ru { "Модель в демо:" } else { "Demo model:" }).size(13.0).color(INK_2));
                 let cur_idx = if app.settings.demo_model == DemoModel::Ak820maxHe { 0 } else { 1 };
                 if let Some(next) = sliding_segmented(
@@ -838,8 +975,8 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
 
 /// Shared `.topbar` stage header rendered directly above interactive BoardRender panels.
 pub fn show_stage_topbar(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(6.0);
         if app.connected {
             pill_badge_icon(
                 ui,
@@ -927,11 +1064,12 @@ fn show_toasts(ctx: &egui::Context, app: &mut AppState) {
     let now = Instant::now();
     let mut dismiss_id: Option<u64> = None;
 
+    let toast_w = 356.0_f32.min((ctx.screen_rect().width() - 36.0).max(220.0));
     egui::Area::new(egui::Id::new("toasts_overlay"))
         .anchor(egui::Align2::RIGHT_BOTTOM, [-18.0, -18.0])
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            ui.set_width(356.0);
+            ui.set_width(toast_w);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 for t in &app.toasts {
@@ -970,7 +1108,7 @@ fn show_toasts(ctx: &egui::Context, app: &mut AppState) {
                                 };
                                 ui_icon(ui, ic, 18.0, ic_col);
                                 ui.vertical(|ui| {
-                                    ui.set_width(270.0);
+                                    ui.set_width((toast_w - 86.0).max(120.0));
                                     ui.label(egui::RichText::new(&t.title).size(13.0).strong().color(INK));
                                     if let Some(det) = &t.detail {
                                         ui.label(egui::RichText::new(det).size(12.0).color(INK_2));
@@ -1018,8 +1156,8 @@ fn main() {
     let (rgba, w, h) = theme::generate_app_icon_rgba();
     let viewport = egui::ViewportBuilder::default()
         .with_title("AK820 Driver v0.3 BETA")
-        .with_inner_size([1240.0, 860.0])
-        .with_min_inner_size([960.0, 680.0])
+        .with_inner_size([1160.0, 760.0])
+        .with_min_inner_size([680.0, 480.0])
         .with_icon(egui::IconData {
             rgba,
             width: w,

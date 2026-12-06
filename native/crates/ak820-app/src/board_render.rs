@@ -833,8 +833,8 @@ pub fn show_board(
     let v_w = 494.0;
     let v_h = 204.0;
 
-    let avail_w = ui.available_width().clamp(360.0, 860.0);
-    let scale = (avail_w / v_w).clamp(0.75, 2.1);
+    let avail_w = ui.available_width().clamp(220.0, 960.0);
+    let scale = (avail_w / v_w).clamp(0.45, 2.1);
     let board_size = Vec2::new(v_w * scale, v_h * scale);
 
     let (board_rect, board_resp) = ui.allocate_exact_size(

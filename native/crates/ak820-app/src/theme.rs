@@ -378,15 +378,24 @@ pub fn sliding_segmented(
     let mut clicked = None;
     let id = ui.make_persistent_id(id_salt);
     let font = egui::FontId::proportional(12.5);
+    let avail = ui.available_width().max(100.0);
     let widths: Vec<f32> = if equal_width {
-        let total = ui.available_width().max(100.0) - 6.0 - (labels.len().saturating_sub(1) as f32) * 2.0;
-        let w = (total / labels.len() as f32).max(28.0);
+        let total = avail - 6.0 - (labels.len().saturating_sub(1) as f32) * 2.0;
+        let w = (total / labels.len() as f32).max(24.0);
         vec![w; labels.len()]
     } else {
-        labels
+        let raw: Vec<f32> = labels
             .iter()
             .map(|l| ui.painter().layout_no_wrap((*l).to_owned(), font.clone(), INK).size().x + 22.0)
-            .collect()
+            .collect();
+        let raw_sum: f32 = raw.iter().sum::<f32>() + (labels.len().saturating_sub(1) as f32) * 2.0 + 6.0;
+        if raw_sum > avail {
+            let max_items = (avail - 6.0 - (labels.len().saturating_sub(1) as f32) * 2.0).max(40.0);
+            let item_sum: f32 = raw.iter().sum::<f32>().max(1.0);
+            raw.into_iter().map(|w| (w * max_items / item_sum).max(20.0)).collect()
+        } else {
+            raw
+        }
     };
 
     let sum_w: f32 = widths.iter().sum::<f32>() + (labels.len().saturating_sub(1) as f32) * 2.0 + 6.0;
@@ -572,7 +581,16 @@ pub fn two_columns<C>(
     right: impl FnOnce(&mut egui::Ui, &mut C),
 ) {
     let avail = ui.available_width();
-    let col_w = ((avail - gap) * 0.5).max(200.0);
+    if avail < 540.0 {
+        ui.vertical(|ui| {
+            ui.set_width(avail);
+            left(ui, state);
+            ui.add_space(gap);
+            right(ui, state);
+        });
+        return;
+    }
+    let col_w = ((avail - gap) * 0.5).max(160.0);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
         ui.allocate_ui_with_layout(
@@ -604,6 +622,17 @@ pub fn three_columns(
     c2: impl FnOnce(&mut egui::Ui),
 ) {
     let avail = ui.available_width();
+    if avail < 560.0 {
+        ui.vertical(|ui| {
+            ui.set_width(avail);
+            c0(ui);
+            ui.add_space(gap);
+            c1(ui);
+            ui.add_space(gap);
+            c2(ui);
+        });
+        return;
+    }
     let col_w = ((avail - gap * 2.0) / 3.0).max(120.0);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
