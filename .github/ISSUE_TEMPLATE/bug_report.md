@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Something on the AK820 Web Driver doesn't work as expected
+about: Something in AJAZZy (AK820-Driver.exe) doesn't work as expected
 title: ''
 labels: bug
 ---
@@ -20,14 +20,14 @@ labels: bug
 - Bought around (month / year):
 - Did holding Fn + Space for 5–6 seconds (factory reset) change anything? Please try this only after making the report below.
 
-**Computer**
-- OS (Windows / macOS / Linux):
-- Browser (Chrome / Edge / other) and version:
+**System**
+- Windows version (e.g. Windows 11 24H2):
+- Connection type (USB-C / 2.4 GHz dongle):
+- App version (e.g. v0.3 BETA):
 
 **Diagnostics report**
-Connect the keyboard on https://ak820-web.vercel.app, reproduce the problem, then go to
-Settings → Report a problem. It copies the report; paste it here (or attach the file from
-"Download report").
+Connect the keyboard in `AK820-Driver.exe`, reproduce the problem, then go to
+Settings → Report a problem. It copies the report; paste it here (or attach the exported file).
 
 ```
 paste the report here

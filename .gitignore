@@ -1,4 +1,3 @@
-
 # Local IDE and AI assistant directories
 /.claude/
 /.impeccable/
@@ -7,22 +6,10 @@
 .vscode/
 .idea/
 
-# Node modules and build files (in subdirectories)
-**/node_modules/
-**/dist/
-**/dist-ssr/
-
-# TypeScript build info cache
-**/*.tsbuildinfo
-
-# Log files
+# Log files & OS metadata
 **/*.log
 .DS_Store
 *.exe
-
-# Emitted by `tsc -b` from vite.config.ts (tsconfig.node.json)
-/vite.config.js
-/vite.config.d.ts
 
 # Rust native build & portable runtime data
 native/target/

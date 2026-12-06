@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="public/promo-banner.jpg" alt="AJAZZy — Universal Native Configurator for AJAZZ Keyboards" width="100%" />
+<img src="assets/promo-banner.jpg" alt="AJAZZy — Universal Native Configurator for AJAZZ Keyboards" width="100%" />
 
-# <img src="public/icon-512.png" alt="AJAZZy Icon" width="38" align="absmiddle" /> AJAZZy
+# <img src="assets/icon-512.png" alt="AJAZZy Icon" width="38" align="absmiddle" /> AJAZZy
 
 **Native portable Windows HID driver & configurator for AJAZZ AK820 and AK820 MAX ULTRA HE — rewritten in pure Rust (`AK820-Driver.exe`), with zero runtime dependencies.**
 
@@ -10,7 +10,6 @@
 <a href="native/Cargo.toml"><img alt="version v0.3 BETA" src="https://img.shields.io/badge/version-v0.3%20BETA-e3b419"></a>
 <a href="https://www.rust-lang.org"><img alt="Rust Native" src="https://img.shields.io/badge/Rust-Native%20Win32%20HID-000000?logo=rust&logoColor=white"></a>
 <a href="https://github.com/emilk/egui"><img alt="egui / eframe" src="https://img.shields.io/badge/UI-eframe%20%2F%20egui-3178C6"></a>
-<a href="https://developer.mozilla.org/docs/Web/API/WebHID_API"><img alt="WebHID API" src="https://img.shields.io/badge/WebHID-Fallback-10b981?logo=googlechrome&logoColor=white"></a>
 
 <p align="center">
   <a href="#features">Features</a> •
@@ -25,8 +24,6 @@
 ---
 
 No installation, no browser required, no background vendor services, and no external DLLs. **`AK820-Driver.exe`** (~4.2 MB single portable executable) communicates directly with your keyboard via **Win32 HID** (`hid.dll` / `setupapi.dll`), stores profiles & macros portably in `ak820-data/` beside the executable, and minimizes cleanly to the Windows system tray.
-
-The legacy browser-based **WebHID** React/TypeScript frontend is also kept in the repository for macOS/Linux Chromium users.
 
 > **Disclaimer:** Independent open-source project. Not affiliated with or endorsed by AJAZZ.
 >
@@ -72,17 +69,6 @@ Or run workspace checks directly from `native/`:
 cargo test --workspace
 ```
 
-### Legacy WebHID Frontend
-
-Requires Node.js 18 or newer:
-
-```bash
-npm install
-npm run dev       # dev server at http://localhost:5180
-npm run build     # type-check + production build into dist/
-npm run check     # protocol self-check against vendor captures
-```
-
 Release notes live in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Project structure
@@ -97,9 +83,8 @@ Release notes live in [`CHANGELOG.md`](CHANGELOG.md).
 │       ├── ak820-hid/             Direct Win32 HID enumeration, 2.4G/USB I/O, packet logger
 │       ├── ak820-audio/           Synthesized mechanical thock key sound player (winmm)
 │       └── ak820-app/             Native eframe/egui GUI, BoardRender, panels, system tray
-├── src/                           Legacy React/TypeScript WebHID frontend
 ├── docs/                          Reverse-engineered EVision & HFD protocol specifications
-└── scripts/                       Legacy WebHID protocol checks & launcher scripts
+└── assets/                        Branding assets (README banner & app icon)
 ```
 
 ## Protocol
