@@ -23,7 +23,7 @@ labels: bug
 **System**
 - Windows version (e.g. Windows 11 24H2):
 - Connection type (USB-C / 2.4 GHz dongle):
-- App version (e.g. v0.3 BETA):
+- App version (e.g. v0.1 RELEASE):
 
 **Diagnostics report**
 Connect the keyboard in `AK820-Driver.exe`, reproduce the problem, then go to

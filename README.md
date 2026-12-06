@@ -7,13 +7,13 @@
 **Native portable Windows HID driver & configurator for AJAZZ AK820 and AK820 MAX ULTRA HE — rewritten in pure Rust (`AK820-Driver.exe`), with zero runtime dependencies.**
 
 <a href="LICENSE"><img alt="license: AGPL v3" src="https://img.shields.io/badge/license-AGPL--3.0-e3b419"></a>
-<a href="native/Cargo.toml"><img alt="version v0.3 BETA" src="https://img.shields.io/badge/version-v0.3%20BETA-e3b419"></a>
+<a href="native/Cargo.toml"><img alt="version v0.1 RELEASE" src="https://img.shields.io/badge/version-v0.1%20RELEASE-e3b419"></a>
 <a href="https://www.rust-lang.org"><img alt="Rust Native" src="https://img.shields.io/badge/Rust-Native%20Win32%20HID-000000?logo=rust&logoColor=white"></a>
 <a href="https://github.com/emilk/egui"><img alt="egui / eframe" src="https://img.shields.io/badge/UI-eframe%20%2F%20egui-3178C6"></a>
 
 <p align="center">
   <a href="#features">Features</a> •
-  <a href="#portable-windows-app-v03-beta">Portable EXE</a> •
+  <a href="#portable-windows-app-v01-release">Portable EXE</a> •
   <a href="#native-rust-development">Build from Source</a> •
   <a href="#protocol">Protocol</a> •
   <a href="#troubleshooting">Troubleshooting</a>
@@ -23,7 +23,7 @@
 
 ---
 
-No installation, no browser required, no background vendor services, and no external DLLs. **`AK820-Driver.exe`** (~4.2 MB single portable executable) communicates directly with your keyboard via **Win32 HID** (`hid.dll` / `setupapi.dll`), stores profiles & macros portably in `ak820-data/` beside the executable, and minimizes cleanly to the Windows system tray.
+No installation, no browser required, no background vendor services, and no external DLLs. **`AK820-Driver.exe`** (~5.0 MB single portable executable) communicates directly with your keyboard via **Win32 HID** (`hid.dll` / `setupapi.dll`), stores profiles & macros portably in `ak820-data/` beside the executable, and minimizes cleanly to the Windows system tray.
 
 > **Disclaimer:** Independent open-source project. Not affiliated with or endorsed by AJAZZ.
 >
@@ -46,7 +46,7 @@ No installation, no browser required, no background vendor services, and no exte
 
 > All keyboard changes are written directly to onboard memory and persist across reboots and unplugging.
 
-## Portable Windows App (`v0.3 BETA`)
+## Portable Windows App (`v0.1 RELEASE`)
 
 Download **`AK820-Driver.exe`** from [GitHub Releases](https://github.com/Briclyaz/AJAZZy/releases) and run it directly — no installer needed.
 
@@ -75,7 +75,7 @@ Release notes live in [`CHANGELOG.md`](CHANGELOG.md).
 
 ```
 ├── native/
-│   ├── Cargo.toml                 Rust workspace (v0.3.0-beta)
+│   ├── Cargo.toml                 Rust workspace (v0.1.0)
 │   ├── build-portable.ps1         Tests + static GNU release build -> release/AK820-Driver.exe
 │   ├── vendor/windows-link/       Static import bridge for standalone Windows GNU builds
 │   └── crates/
