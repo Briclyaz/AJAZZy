@@ -23,7 +23,7 @@ labels: bug
 **System**
 - Windows version (e.g. Windows 11 24H2):
 - Connection type (USB-C / 2.4 GHz dongle):
-- App version (e.g. v0.2 RELEASE):
+- App version (e.g. v0.3 RELEASE):
 
 **Diagnostics report**
 Connect the keyboard in `AJAZZy.exe`, reproduce the problem, then go to

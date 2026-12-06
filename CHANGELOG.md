@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.3 RELEASE] - 2026-12-06
+
+### Added
+
+- **Redesigned Swiss Hardware-Studio Splash Screen:** Replaced the startup splash (`splash.rs`) with a cleaner hardware-studio aesthetic, bundled `icon_192.rgba` artwork, and smooth reveal/fade transitions.
+
+### Changed
+
+- **AK820 MAX ULTRA HE BoardRender Redraw:** Updated `BoardVisualModel::Ak820MaxUltraHe` (`board_render.rs`) to match real hardware: `C`, `W`, and battery status glyphs inside the vertical divider pillar, `Λ J Λ Z Z` logo centered on the bottom-right chin beneath the arrow keys, seamless matte deck bridges, clean chamfered knob without white dot, and top rear switch accents.
+- **CPU & RAM Performance Optimizations:** Eliminated the tray-minimized CPU spike and lowered overall CPU/RAM usage across `ak820-app`, `ak820-hid`, and `ak820-audio` (early exit when `tray_hidden` + `set_ui_wake_paused`, reusable `BoardOverlayScratch` and `CaptureUiCache`, `OnceLock` caches, $O(1)$ `extra_galleys`, adaptive `64`/`500` `Arc<PacketEntry>` ring buffer in `PacketLogger`, and `Condvar`-parked lazy `waveOutOpen` in `ThockPlayer`).
+- **UI & Theme Polish:** Refined typography, icons, color picker, and panel spacing/controls across tabs.
+
+### Fixed
+
+- **Audio Crackling on Rapid Key Spam:** Fixed periodic audio glitches/crackling in `ak820-audio` when spamming keys rapidly by keeping WinMM `waveOut` fed with silence for `2s` (`IDLE_CLOSE_AFTER`) to avoid WASAPI underrun restarts, preparing the `4`-buffer ring once in `WaveDevice::open`, and crossfading overlapping thock voices (`VOICE_FADE_STEP`, `MIN_TRIGGER_GAP = 28ms`).
+- **Instant System Tray Quit:** Fixed slow shutdown and eliminated the brief Connect-screen flash when exiting via `Quit` from the system tray.
+- **USB-C Battery Pill:** Hid the stale/bogus `16%` battery indicator when connected over `USB-C` so battery percentage is only shown in `2.4 GHz` wireless mode.
+
 ## [v0.2 RELEASE] - 2026-12-06
 
 ### Added
