@@ -21,10 +21,10 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $CargoExe build --release -p ak820-app
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$BuiltExe = Join-Path $ScriptDir "target\x86_64-pc-windows-gnu\release\AK820-Driver.exe"
+$BuiltExe = Join-Path $ScriptDir "target\x86_64-pc-windows-gnu\release\AJAZZy.exe"
 $OutDir = Join-Path (Split-Path $ScriptDir -Parent) "release"
 if (!(Test-Path $OutDir)) { New-Item -ItemType Directory -Path $OutDir | Out-Null }
-$PortableExe = Join-Path $OutDir "AK820-Driver.exe"
+$PortableExe = Join-Path $OutDir "AJAZZy.exe"
 Copy-Item $BuiltExe $PortableExe -Force -ErrorAction Stop
 
 Write-Host "Built portable executable: $PortableExe"

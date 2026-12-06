@@ -6,7 +6,7 @@ fn main() {
         let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
         let obj = manifest_dir.join("assets").join("icon_res.o");
         if obj.exists() {
-            println!("cargo:rustc-link-arg-bin=AK820-Driver={}", obj.display());
+            println!("cargo:rustc-link-arg-bin=AJAZZy={}", obj.display());
         }
     }
 }

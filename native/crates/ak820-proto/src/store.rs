@@ -139,7 +139,7 @@ impl PortableStore {
         let fallback = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
-            .join("AK820-Driver");
+            .join("AJAZZy");
         let _ = fs::create_dir_all(&fallback);
         Self {
             root: fallback,

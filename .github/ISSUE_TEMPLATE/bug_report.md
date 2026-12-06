@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Something in AJAZZy (AK820-Driver.exe) doesn't work as expected
+about: Something in AJAZZy (AJAZZy.exe) doesn't work as expected
 title: ''
 labels: bug
 ---
@@ -26,7 +26,7 @@ labels: bug
 - App version (e.g. v0.1 RELEASE):
 
 **Diagnostics report**
-Connect the keyboard in `AK820-Driver.exe`, reproduce the problem, then go to
+Connect the keyboard in `AJAZZy.exe`, reproduce the problem, then go to
 Settings → Report a problem. It copies the report; paste it here (or attach the exported file).
 
 ```

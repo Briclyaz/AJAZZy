@@ -172,7 +172,7 @@ fn hfd_mode_name_ru(id: u8) -> Option<&'static str> {
 
 fn tr_en(key: &str) -> &'static str {
     match key {
-        "app.title" => "AK820 Native Driver",
+        "app.title" => "AJAZZy",
         "app.subtitle" => "Unofficial · portable Windows HID",
         "app.notAffiliated" => "Not affiliated with AJAZZ",
         "app.deviceDefault" => "AJAZZ AK820",
@@ -566,7 +566,7 @@ fn tr_en(key: &str) -> &'static str {
         "capture.mockModeNote" => "Demo / mock controller (outgoing only)",
         "capture.liveModeNote" => "Live Win32 HID capture",
 
-        "tray.show" => "Show AK820 Driver",
+        "tray.show" => "Show AJAZZy",
         "tray.hideToTray" => "Minimize to tray",
         "tray.quit" => "Quit",
 
@@ -600,7 +600,7 @@ fn tr_en(key: &str) -> &'static str {
 
 fn tr_ru(key: &str) -> &'static str {
     match key {
-        "app.title" => "AK820 Native Driver",
+        "app.title" => "AJAZZy",
         "app.subtitle" => "Неофициальный · портативный Windows HID",
         "app.notAffiliated" => "Не связан с AJAZZ",
         "app.deviceDefault" => "AJAZZ AK820",
@@ -994,7 +994,7 @@ fn tr_ru(key: &str) -> &'static str {
         "capture.mockModeNote" => "Демо-контроллер (только исходящие)",
         "capture.liveModeNote" => "Живой захват Win32 HID",
 
-        "tray.show" => "Открыть AK820 Driver",
+        "tray.show" => "Открыть AJAZZy",
         "tray.hideToTray" => "Свернуть в трей",
         "tray.quit" => "Выход",
 

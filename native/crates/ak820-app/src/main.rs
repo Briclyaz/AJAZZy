@@ -53,7 +53,7 @@ enum TrayAction {
     Quit,
 }
 
-struct Ak820DriverApp {
+struct AjazzyApp {
     state: AppState,
     _tray: Option<TrayIcon>,
     tray_rx: mpsc::Receiver<TrayAction>,
@@ -199,7 +199,7 @@ fn win32_hide_to_tray(hwnd_atom: &AtomicIsize, ctx: &egui::Context) {
     ctx.request_repaint();
 }
 
-impl Ak820DriverApp {
+impl AjazzyApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_fonts_and_style(&cc.egui_ctx);
 
@@ -246,7 +246,7 @@ fn setup_tray(
     let id_hide = MenuId::new("ak820_hide");
     let id_quit = MenuId::new("ak820_quit");
 
-    let item_show = MenuItem::with_id(id_show.clone(), "Open AK820 Driver", true, None);
+    let item_show = MenuItem::with_id(id_show.clone(), "Open AJAZZy", true, None);
     let item_hide = MenuItem::with_id(id_hide.clone(), "Minimize to Tray", true, None);
     let item_quit = MenuItem::with_id(id_quit.clone(), "Quit", true, None);
 
@@ -302,7 +302,7 @@ fn setup_tray(
     }));
 
     TrayIconBuilder::new()
-        .with_tooltip("AK820 Native Driver")
+        .with_tooltip("AJAZZy")
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .with_icon(icon)
@@ -310,7 +310,7 @@ fn setup_tray(
         .ok()
 }
 
-impl eframe::App for Ak820DriverApp {
+impl eframe::App for AjazzyApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.hwnd.load(Ordering::SeqCst) == 0 {
             if let Some(found) = find_app_hwnd() {
@@ -1232,7 +1232,7 @@ fn main() {
         return;
     }
 
-    let app_title = format!("AK820 Driver {APP_VERSION}");
+    let app_title = format!("AJAZZy {APP_VERSION}");
     let (rgba, w, h) = theme::generate_app_icon_rgba();
     let viewport = egui::ViewportBuilder::default()
         .with_title(&app_title)
@@ -1252,6 +1252,6 @@ fn main() {
     let _ = eframe::run_native(
         &app_title,
         options,
-        Box::new(|cc| Ok(Box::new(Ak820DriverApp::new(cc)))),
+        Box::new(|cc| Ok(Box::new(AjazzyApp::new(cc)))),
     );
 }

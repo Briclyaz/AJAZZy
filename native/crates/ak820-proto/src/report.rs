@@ -161,7 +161,7 @@ pub fn build_report(
     reads: Option<&KeyboardReads>,
 ) -> DiagnosticReport {
     let mut out = Vec::new();
-    out.push(format!("AK820 Native Driver v{app_version} · Windows x64"));
+    out.push(format!("AJAZZy {app_version} · Windows x64"));
     if let Some(i) = info {
         let ct = i
             .connect_type

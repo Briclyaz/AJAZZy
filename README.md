@@ -4,7 +4,7 @@
 
 # <img src="assets/icon-512.png" alt="AJAZZy Icon" width="38" align="absmiddle" /> AJAZZy
 
-**Native portable Windows HID driver & configurator for AJAZZ AK820 and AK820 MAX ULTRA HE — rewritten in pure Rust (`AK820-Driver.exe`), with zero runtime dependencies.**
+**Native portable Windows HID driver & configurator for AJAZZ AK820 and AK820 MAX ULTRA HE — rewritten in pure Rust (`AJAZZy.exe`), with zero runtime dependencies.**
 
 <a href="LICENSE"><img alt="license: AGPL v3" src="https://img.shields.io/badge/license-AGPL--3.0-e3b419"></a>
 <a href="native/Cargo.toml"><img alt="version v0.1 RELEASE" src="https://img.shields.io/badge/version-v0.1%20RELEASE-e3b419"></a>
@@ -23,7 +23,7 @@
 
 ---
 
-No installation, no browser required, no background vendor services, and no external DLLs. **`AK820-Driver.exe`** (~5.0 MB single portable executable) communicates directly with your keyboard via **Win32 HID** (`hid.dll` / `setupapi.dll`), stores profiles & macros portably in `ak820-data/` beside the executable, and minimizes cleanly to the Windows system tray.
+No installation, no browser required, no background vendor services, and no external DLLs. **`AJAZZy.exe`** (~5.0 MB single portable executable) communicates directly with your keyboard via **Win32 HID** (`hid.dll` / `setupapi.dll`), stores profiles & macros portably in `ak820-data/` beside the executable, and minimizes cleanly to the Windows system tray.
 
 > **Disclaimer:** Independent open-source project. Not affiliated with or endorsed by AJAZZ.
 >
@@ -48,7 +48,7 @@ No installation, no browser required, no background vendor services, and no exte
 
 ## Portable Windows App (`v0.1 RELEASE`)
 
-Download **`AK820-Driver.exe`** from [GitHub Releases](https://github.com/Briclyaz/AJAZZy/releases) and run it directly — no installer needed.
+Download **`AJAZZy.exe`** from [GitHub Releases](https://github.com/Briclyaz/AJAZZy/releases) and run it directly — no installer needed.
 
 1. Plug in your keyboard via **USB-C** or insert the **2.4 GHz wireless dongle** (`AK820 MAX ULTRA HE`).
 2. Close the official AJAZZ software if it is open so the HID interface isn't locked.
@@ -59,7 +59,7 @@ Download **`AK820-Driver.exe`** from [GitHub Releases](https://github.com/Bricly
 Requires Rust (`stable-x86_64-pc-windows-gnu` toolchain on Windows):
 
 ```powershell
-# Run workspace protocol & UI tests + build portable release/AK820-Driver.exe
+# Run workspace protocol & UI tests + build portable release/AJAZZy.exe
 powershell -NoProfile -ExecutionPolicy Bypass -File native/build-portable.ps1
 ```
 
@@ -76,7 +76,7 @@ Release notes live in [`CHANGELOG.md`](CHANGELOG.md).
 ```
 ├── native/
 │   ├── Cargo.toml                 Rust workspace (v0.1.0)
-│   ├── build-portable.ps1         Tests + static GNU release build -> release/AK820-Driver.exe
+│   ├── build-portable.ps1         Tests + static GNU release build -> release/AJAZZy.exe
 │   ├── vendor/windows-link/       Static import bridge for standalone Windows GNU builds
 │   └── crates/
 │       ├── ak820-proto/           EVision/Sonix & HFD codecs, key layouts, i18n, portable store
