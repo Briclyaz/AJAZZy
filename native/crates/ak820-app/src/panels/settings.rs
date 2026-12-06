@@ -9,10 +9,10 @@ use windows::core::PCWSTR;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-use crate::app_state::AppState;
+use crate::app_state::{AppState, UpdateUiStatus};
 use crate::board_render::BoardVisualModel;
 use crate::icons::{draw_mini_keyboard, ui_icon, Icon};
-use crate::panels::{card_heading, field_label, section_heading, text_bold, text_mono, text_semibold};
+use crate::panels::{card_heading, field_label, muted_note, section_heading, text_bold, text_mono, text_semibold};
 use crate::theme::{
     btn, card_frame, icon_square_button, labeled_toggle, pill_badge_icon, sliding_segmented,
     subtle_card_frame, two_columns, BtnKind, INK, INK_2, MUSTARD, MUSTARD_INK, OK,
@@ -266,7 +266,58 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
                     app.last_report = Some(rep);
                     open_url_shell("https://github.com/Briclyaz/AJAZZy/issues/new");
                 }
+                let busy_upd = matches!(
+                    app.update_status,
+                    UpdateUiStatus::Checking
+                        | UpdateUiStatus::Downloading(_)
+                        | UpdateUiStatus::ReadyToRestart(_)
+                );
+                ui.add_enabled_ui(!busy_upd, |ui| {
+                    if btn(
+                        ui,
+                        Some(Icon::Download),
+                        if ru { "Проверить обновления" } else { "Check for Updates" },
+                        BtnKind::Outline,
+                        34.0,
+                    )
+                    .clicked()
+                    {
+                        app.start_update_check(ui.ctx(), true);
+                    }
+                });
             });
+            ui.add_space(4.0);
+            let upd_msg = match &app.update_status {
+                UpdateUiStatus::Idle => None,
+                UpdateUiStatus::Checking => Some(if ru {
+                    "Проверка обновлений на GitHub…".to_owned()
+                } else {
+                    "Checking GitHub for updates…".to_owned()
+                }),
+                UpdateUiStatus::UpToDate => Some(if ru {
+                    format!("Актуальная версия ({APP_VERSION})")
+                } else {
+                    format!("Up to date ({APP_VERSION})")
+                }),
+                UpdateUiStatus::Downloading(v) => Some(if ru {
+                    format!("Загрузка обновления {v}…")
+                } else {
+                    format!("Downloading update {v}…")
+                }),
+                UpdateUiStatus::ReadyToRestart(v) => Some(if ru {
+                    format!("Перезапуск в {v}…")
+                } else {
+                    format!("Restarting into {v}…")
+                }),
+                UpdateUiStatus::Error(e) => Some(if ru {
+                    format!("Ошибка проверки обновлений: {e}")
+                } else {
+                    format!("Update check failed: {e}")
+                }),
+            };
+            if let Some(txt) = upd_msg {
+                muted_note(ui, &txt);
+            }
 
             if let Some(rep) = &app.last_report {
                 ui.add_space(6.0);

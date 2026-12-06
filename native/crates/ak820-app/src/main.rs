@@ -6,6 +6,7 @@ mod color_picker;
 mod icons;
 mod panels;
 mod theme;
+mod updater;
 
 pub const APP_VERSION: &str = "v0.1 RELEASE";
 
@@ -81,7 +82,7 @@ fn find_app_hwnd() -> Option<isize> {
                 let mut buf = [0u16; 64];
                 let len = windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut buf);
                 let title = String::from_utf16_lossy(&buf[..len as usize]);
-                if title.contains("AK820") {
+                if title.contains("AJAZZy") {
                     data.found = hwnd.0 as isize;
                     return BOOL(0);
                 }
@@ -101,6 +102,15 @@ fn find_app_hwnd() -> Option<isize> {
     } else {
         None
     }
+}
+
+fn hwnd_from_handle_provider<H: raw_window_handle::HasWindowHandle>(provider: &H) -> Option<isize> {
+    if let Ok(wh) = provider.window_handle() {
+        if let raw_window_handle::RawWindowHandle::Win32(win) = wh.as_raw() {
+            return Some(win.hwnd.get());
+        }
+    }
+    None
 }
 
 fn ensure_hwnd(hwnd_atom: &AtomicIsize) -> Option<HWND> {
@@ -213,7 +223,11 @@ impl AjazzyApp {
 
         let (tray_tx, tray_rx) = mpsc::channel();
         let force_quit = Arc::new(AtomicBool::new(false));
-        let hwnd = Arc::new(AtomicIsize::new(find_app_hwnd().unwrap_or(0)));
+        let hwnd = Arc::new(AtomicIsize::new(
+            hwnd_from_handle_provider(cc)
+                .or_else(find_app_hwnd)
+                .unwrap_or(0),
+        ));
         if let Some(h) = ensure_hwnd(&hwnd) {
             center_hwnd_on_monitor(h);
         }
@@ -311,9 +325,9 @@ fn setup_tray(
 }
 
 impl eframe::App for AjazzyApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if self.hwnd.load(Ordering::SeqCst) == 0 {
-            if let Some(found) = find_app_hwnd() {
+            if let Some(found) = hwnd_from_handle_provider(frame).or_else(find_app_hwnd) {
                 self.hwnd.store(found, Ordering::SeqCst);
             }
         }
@@ -352,6 +366,23 @@ impl eframe::App for AjazzyApp {
         }
 
         self.state.poll_background_events(ctx);
+
+        if let Some(upd) = self.state.pending_update.take() {
+            let _ = upd.version_label;
+            self.force_quit.store(true, Ordering::SeqCst);
+            self.state.disconnect();
+            match updater::swap_and_spawn(&upd.current_exe, &upd.old_exe, &upd.new_exe) {
+                Ok(()) => {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                    std::process::exit(0);
+                }
+                Err(err) => {
+                    self.force_quit.store(false, Ordering::SeqCst);
+                    self.state.update_status = app_state::UpdateUiStatus::Error(err.clone());
+                    self.state.notify(err, true);
+                }
+            }
+        }
 
         while let Ok(act) = self.tray_rx.try_recv() {
             match act {
@@ -1231,6 +1262,7 @@ fn main() {
     if std::env::args().any(|a| a == "--smoke-check") {
         return;
     }
+    updater::cleanup_old_exe_on_startup();
 
     let app_title = format!("AJAZZy {APP_VERSION}");
     let (rgba, w, h) = theme::generate_app_icon_rgba();

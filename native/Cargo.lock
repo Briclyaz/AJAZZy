@@ -46,6 +46,7 @@ dependencies = [
  "ak820-hid",
  "ak820-proto",
  "eframe",
+ "raw-window-handle",
  "rfd",
  "serde_json",
  "tray-icon",

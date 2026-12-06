@@ -93,6 +93,14 @@ impl PacketLogger {
         self.inner.lock().unwrap().entries.iter().cloned().collect()
     }
 
+    pub fn len(&self) -> usize {
+        self.inner.lock().unwrap().entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.inner.lock().unwrap().entries.is_empty()
+    }
+
     pub fn clear(&self) {
         self.inner.lock().unwrap().entries.clear();
     }

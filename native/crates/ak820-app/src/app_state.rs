@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,25 @@ use ak820_proto::types::{
 use eframe::egui;
 
 use crate::board_render::{BoardIdDomain, BoardVisualModel, LightingSimParams, SimPattern};
+use crate::updater::{spawn_update_check, UpdateEvent};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateUiStatus {
+    Idle,
+    Checking,
+    UpToDate,
+    Downloading(String),
+    ReadyToRestart(String),
+    Error(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingAppUpdate {
+    pub version_label: String,
+    pub current_exe: PathBuf,
+    pub old_exe: PathBuf,
+    pub new_exe: PathBuf,
+}
 
 #[derive(Debug, Clone)]
 pub struct ToastItem {
@@ -65,6 +85,10 @@ pub struct AppState {
     pub scanning: bool,
     pub busy: Option<String>,
     pub startup_auto_connect_pending: bool,
+    pub update_tx: mpsc::Sender<UpdateEvent>,
+    pub update_rx: mpsc::Receiver<UpdateEvent>,
+    pub update_status: UpdateUiStatus,
+    pub pending_update: Option<PendingAppUpdate>,
 
     pub connected: bool,
     pub demo_mode: bool,
@@ -164,6 +188,7 @@ impl AppState {
         let hid = HidService::spawn(ev_tx, move || {
             wake_ctx.request_repaint();
         });
+        let (update_tx, update_rx) = mpsc::channel();
 
         let initial_family = match settings.demo_model {
             DemoModel::Ak820 => ProtocolFamilyResolved::Evision,
@@ -190,6 +215,10 @@ impl AppState {
             scanning: false,
             busy: None,
             startup_auto_connect_pending: true,
+            update_tx,
+            update_rx,
+            update_status: UpdateUiStatus::Idle,
+            pending_update: None,
 
             connected: false,
             demo_mode: false,
@@ -270,7 +299,32 @@ impl AppState {
 
         // Initial non-intrusive HID scan on startup
         state.scan_devices();
+        #[cfg(not(test))]
+        if !std::env::args().any(|a| a == "--no-update" || a == "--smoke-check") {
+            let mut state = state;
+            state.start_update_check(ctx, false);
+            return state;
+        }
         state
+    }
+
+    pub fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
+        if matches!(
+            self.update_status,
+            UpdateUiStatus::Checking
+                | UpdateUiStatus::Downloading(_)
+                | UpdateUiStatus::ReadyToRestart(_)
+        ) {
+            return;
+        }
+        self.update_status = UpdateUiStatus::Checking;
+        let wake_ctx = ctx.clone();
+        spawn_update_check(
+            crate::APP_VERSION,
+            manual,
+            self.update_tx.clone(),
+            move || wake_ctx.request_repaint(),
+        );
     }
 
     pub fn is_active_workspace(&self) -> bool {
@@ -731,6 +785,60 @@ impl AppState {
         while let Ok(ev) = self.hid_rx.try_recv() {
             self.handle_hid_event(ev);
         }
+
+        // Drain GitHub updater events
+        while let Ok(ev) = self.update_rx.try_recv() {
+            match ev {
+                UpdateEvent::Checking => {
+                    self.update_status = UpdateUiStatus::Checking;
+                }
+                UpdateEvent::UpToDate { manual } => {
+                    self.update_status = UpdateUiStatus::UpToDate;
+                    if manual {
+                        let v = crate::APP_VERSION;
+                        self.notify(
+                            if self.lang == Lang::Ru {
+                                format!("Установлена актуальная версия ({v})")
+                            } else {
+                                format!("Already up to date ({v})")
+                            },
+                            false,
+                        );
+                    }
+                }
+                UpdateEvent::Downloading { version_label } => {
+                    self.update_status = UpdateUiStatus::Downloading(version_label.clone());
+                    self.notify(
+                        if self.lang == Lang::Ru {
+                            format!("Найдено обновление {version_label} — скачивание…")
+                        } else {
+                            format!("Update {version_label} found — downloading…")
+                        },
+                        false,
+                    );
+                }
+                UpdateEvent::ReadyToRestart {
+                    version_label,
+                    current_exe,
+                    old_exe,
+                    new_exe,
+                } => {
+                    self.update_status = UpdateUiStatus::ReadyToRestart(version_label.clone());
+                    self.pending_update = Some(PendingAppUpdate {
+                        version_label,
+                        current_exe,
+                        old_exe,
+                        new_exe,
+                    });
+                }
+                UpdateEvent::Failed { manual, message } => {
+                    self.update_status = UpdateUiStatus::Error(message.clone());
+                    if manual {
+                        self.notify(message, true);
+                    }
+                }
+            }
+        }
     }
 
     fn handle_hid_event(&mut self, ev: HidEvent) {
@@ -1075,7 +1183,7 @@ impl AppState {
     }
 
     pub fn format_packets_count(&self) -> usize {
-        self.hid.logger.snapshot().len()
+        self.hid.logger.len()
     }
 }
 
