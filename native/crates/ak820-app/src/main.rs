@@ -9,10 +9,10 @@ mod splash;
 mod theme;
 mod updater;
 
-pub const APP_VERSION: &str = "v0.3 RELEASE";
+pub const APP_VERSION: &str = "v0.4 RELEASE";
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, WPARAM};
@@ -23,13 +23,16 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, SetProcessWorkingSetSize, TerminateProcess,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GetWindow, GetWindowLongW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsZoomed, PostMessageW,
     SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
     GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
-    WM_CLOSE, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_THICKFRAME,
+    WM_PAINT, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 
 use ak820_proto::i18n::{translate_hfd_mode_name, Lang};
@@ -64,14 +67,53 @@ enum TrayAction {
     Quit,
 }
 
+struct TrayBatterySync {
+    active: AtomicBool,
+    stop: AtomicBool,
+    lighting_ver: AtomicU8,
+    frame_ver: AtomicU8,
+    lock: Mutex<()>,
+    cvar: Condvar,
+}
+
+impl TrayBatterySync {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            active: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            lighting_ver: AtomicU8::new(0),
+            frame_ver: AtomicU8::new(0),
+            lock: Mutex::new(()),
+            cvar: Condvar::new(),
+        })
+    }
+
+    fn set_active(&self, active: bool, lighting_ver: u8, frame_ver: u8) {
+        self.lighting_ver.store(lighting_ver, Ordering::Relaxed);
+        self.frame_ver.store(frame_ver, Ordering::Relaxed);
+        let prev = self.active.swap(active, Ordering::SeqCst);
+        if prev != active {
+            self.cvar.notify_all();
+        }
+    }
+
+    fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.active.store(false, Ordering::SeqCst);
+        self.cvar.notify_all();
+    }
+}
+
 struct AjazzyApp {
     state: AppState,
     _tray: Option<TrayIcon>,
     tray_rx: mpsc::Receiver<TrayAction>,
     force_quit: Arc<AtomicBool>,
     tray_hidden: Arc<AtomicBool>,
+    tray_icon_state: Option<(bool, bool, u8, bool, bool, Lang)>,
+    tray_bat_sync: Arc<TrayBatterySync>,
     brand_icon_tex: egui::TextureHandle,
-    splash_logo_tex: egui::TextureHandle,
+    splash_logo_tex: Option<egui::TextureHandle>,
     splash: splash::SplashScreen,
     hwnd: Arc<AtomicIsize>,
     win11_rounded: bool,
@@ -79,6 +121,26 @@ struct AjazzyApp {
     initial_fit_attempts: u8,
     needs_center: bool,
     exit_saved: bool,
+    quit_dispatched: bool,
+}
+
+fn is_windows_system_light_theme() -> bool {
+    use windows::core::w;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let mut val: u32 = 0;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("SystemUsesLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut val as *mut u32 as *mut std::ffi::c_void),
+            Some(&mut size),
+        )
+    };
+    ok.is_ok() && val != 0
 }
 
 fn find_app_hwnd() -> Option<isize> {
@@ -267,7 +329,17 @@ fn win32_show_and_focus(hwnd_atom: &AtomicIsize, tray_hidden: &AtomicBool, ctx: 
     ctx.request_repaint();
 }
 
-fn win32_hide_to_tray(hwnd_atom: &AtomicIsize, tray_hidden: &AtomicBool, ctx: &egui::Context) {
+fn trim_process_working_set() {
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+fn win32_hide_to_tray(
+    hwnd_atom: &Arc<AtomicIsize>,
+    tray_hidden: &Arc<AtomicBool>,
+    ctx: &egui::Context,
+) {
     tray_hidden.store(true, Ordering::SeqCst);
     let hwnd = ensure_hwnd(hwnd_atom);
     ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -276,6 +348,28 @@ fn win32_hide_to_tray(hwnd_atom: &AtomicIsize, tray_hidden: &AtomicBool, ctx: &e
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
     }
+    trim_process_working_set();
+    let hidden = Arc::clone(tray_hidden);
+    let hwnd_bg = Arc::clone(hwnd_atom);
+    std::thread::spawn(move || {
+        // Windows stops delivering RDW_INTERNALPAINT WM_PAINT once SW_HIDE clears WS_VISIBLE,
+        // leaving eframe's check_redraw_requests stuck in ControlFlow::Poll at 100% of one core.
+        // Posting WM_PAINT explicitly lets eframe process pending repaints and return to ControlFlow::Wait.
+        for (i, delay_ms) in [20u64, 70, 140, 260].into_iter().enumerate() {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+            if !hidden.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Some(hwnd) = ensure_hwnd(&hwnd_bg) {
+                unsafe {
+                    let _ = PostMessageW(hwnd, WM_PAINT, WPARAM(0), LPARAM(0));
+                }
+            }
+            if i == 1 {
+                trim_process_working_set();
+            }
+        }
+    });
 }
 
 impl AjazzyApp {
@@ -291,11 +385,11 @@ impl AjazzyApp {
         );
         let (s_rgba, sw, sh) = theme::generate_splash_logo_rgba();
         let splash_img = egui::ColorImage::from_rgba_unmultiplied([sw as usize, sh as usize], &s_rgba);
-        let splash_logo_tex = cc.egui_ctx.load_texture(
+        let splash_logo_tex = Some(cc.egui_ctx.load_texture(
             "ajazzy_splash_logo",
             splash_img,
             egui::TextureOptions::LINEAR,
-        );
+        ));
 
         let (tray_tx, tray_rx) = mpsc::channel();
         let force_quit = Arc::new(AtomicBool::new(false));
@@ -323,13 +417,56 @@ impl AjazzyApp {
             hwnd.clone(),
             state.hid.shutdown_handle(),
         );
+        let tray_bat_sync = TrayBatterySync::new();
+        {
+            let sync_bg = Arc::clone(&tray_bat_sync);
+            let hwnd_bg = hwnd.clone();
+            let poll_bat = state.hid.poll_battery_handle();
+            std::thread::spawn(move || {
+                let mut guard = sync_bg.lock.lock().unwrap();
+                loop {
+                    if sync_bg.stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if !sync_bg.active.load(Ordering::SeqCst) {
+                        guard = sync_bg.cvar.wait(guard).unwrap();
+                        continue;
+                    }
+                    let (g, wait_res) = sync_bg
+                        .cvar
+                        .wait_timeout(guard, Duration::from_secs(60))
+                        .unwrap();
+                    guard = g;
+                    if sync_bg.stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if wait_res.timed_out() && sync_bg.active.load(Ordering::SeqCst) {
+                        let lv = sync_bg.lighting_ver.load(Ordering::Relaxed);
+                        let fv = sync_bg.frame_ver.load(Ordering::Relaxed);
+                        poll_bat(lv, fv);
+                        drop(guard);
+                        std::thread::sleep(Duration::from_millis(260));
+                        if sync_bg.active.load(Ordering::SeqCst) {
+                            if let Some(h) = ensure_hwnd(&hwnd_bg) {
+                                unsafe {
+                                    let _ = PostMessageW(h, WM_PAINT, WPARAM(0), LPARAM(0));
+                                }
+                            }
+                        }
+                        guard = sync_bg.lock.lock().unwrap();
+                    }
+                }
+            });
+        }
 
-        Self {
+        let mut app = Self {
             state,
             _tray: tray,
             tray_rx,
             force_quit,
             tray_hidden,
+            tray_icon_state: None,
+            tray_bat_sync,
             brand_icon_tex,
             splash_logo_tex,
             splash,
@@ -339,7 +476,67 @@ impl AjazzyApp {
             initial_fit_attempts: 0,
             needs_center: true,
             exit_saved: false,
+            quit_dispatched: false,
+        };
+        app.sync_tray_icon();
+        app
+    }
+
+    fn sync_tray_icon(&mut self) {
+        let bat = self.state.hfd_device_info.battery_level.min(100);
+        let chg = self.state.hfd_device_info.charge_status != 0;
+        let show_bat = self.state.in_tray
+            && self.state.tray_battery_icon
+            && self.state.connected
+            && self.state.is_hfd();
+
+        self.tray_bat_sync.set_active(
+            show_bat,
+            self.state.hfd_device_info.lighting_version,
+            self.state.hfd_device_info.frame_version,
+        );
+
+        let light_tb = is_windows_system_light_theme();
+        let next_key = (show_bat, self.state.connected, bat, chg, light_tb, self.state.lang);
+        if self.tray_icon_state == Some(next_key) {
+            return;
         }
+        self.tray_icon_state = Some(next_key);
+
+        let Some(tray) = &self._tray else {
+            return;
+        };
+        let (rgba, w, h) = if show_bat {
+            theme::generate_battery_tray_icon_rgba(bat, chg, light_tb)
+        } else {
+            theme::generate_app_icon_rgba()
+        };
+        if let Ok(icon) = TrayIconAsset::from_rgba(rgba, w, h) {
+            let _ = tray.set_icon(Some(icon));
+        }
+
+        let ru = self.state.lang == Lang::Ru;
+        let tip = if !self.state.connected {
+            if ru {
+                "AJAZZy — Не подключена".to_owned()
+            } else {
+                "AJAZZy — Not connected".to_owned()
+            }
+        } else if self.state.is_hfd() && (bat > 0 || chg) {
+            let chg_suffix = if chg {
+                if ru { " (зарядка)" } else { " (charging)" }
+            } else {
+                ""
+            };
+            if ru {
+                format!("AJAZZy — Батарея: {bat}%{chg_suffix}")
+            } else {
+                format!("AJAZZy — Battery: {bat}%{chg_suffix}")
+            }
+        } else {
+            "AJAZZy".to_owned()
+        };
+        let _ = tray.set_tooltip(Some(tip));
     }
 
     fn save_on_exit_once(&mut self) {
@@ -351,17 +548,27 @@ impl AjazzyApp {
 
     fn begin_fast_quit(&mut self, ctx: &egui::Context) {
         self.force_quit.store(true, Ordering::SeqCst);
-        self._tray = None;
+        self.tray_bat_sync.stop();
         if let Some(hwnd) = ensure_hwnd(&self.hwnd) {
             unsafe {
-                if IsWindowVisible(hwnd).as_bool() {
-                    let _ = ShowWindow(hwnd, SW_HIDE);
-                }
+                let _ = ShowWindow(hwnd, SW_HIDE);
             }
         }
+        self._tray = None;
+        self.state.thock.set_suspended(true);
         self.save_on_exit_once();
         self.state.hid.request_shutdown();
-        ctx.send_viewport_cmd(ViewportCommand::Close);
+        if !self.quit_dispatched {
+            self.quit_dispatched = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(40));
+                unsafe {
+                    let _ = TerminateProcess(GetCurrentProcess(), 0);
+                }
+                std::process::exit(0);
+            });
+        }
     }
 }
 
@@ -421,22 +628,21 @@ fn setup_tray(
             win32_show_and_focus(&hwnd_menu, &hidden_menu, &ctx_menu);
         } else if ev.id == id_quit {
             fq.store(true, Ordering::SeqCst);
-            let _ = tx_menu.send(TrayAction::Quit);
-            hid_menu();
             if let Some(hwnd) = ensure_hwnd(&hwnd_menu) {
                 unsafe {
-                    if IsWindowVisible(hwnd).as_bool() {
-                        let _ = ShowWindow(hwnd, SW_HIDE);
-                    }
-                    let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    let _ = ShowWindow(hwnd, SW_HIDE);
                 }
             }
+            let _ = tx_menu.send(TrayAction::Quit);
+            hid_menu();
             ctx_menu.send_viewport_cmd(ViewportCommand::Close);
             ctx_menu.request_repaint();
-            // eframe may not run App::update() while the viewport is hidden (Visible(false)),
-            // so ensure process termination completes promptly after HID shutdown.
+            // Ensure instant visual hide and deterministic process termination even if hidden.
             std::thread::spawn(|| {
-                std::thread::sleep(Duration::from_millis(150));
+                std::thread::sleep(Duration::from_millis(40));
+                unsafe {
+                    let _ = TerminateProcess(GetCurrentProcess(), 0);
+                }
                 std::process::exit(0);
             });
         }
@@ -522,6 +728,7 @@ impl eframe::App for AjazzyApp {
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.state.hide_to_tray_on_close && !self.force_quit.load(Ordering::SeqCst) {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.state.set_in_tray(true);
                 self.state.save_on_exit();
                 win32_hide_to_tray(&self.hwnd, &self.tray_hidden, ctx);
             } else {
@@ -534,6 +741,7 @@ impl eframe::App for AjazzyApp {
             || ctx.input(|i| i.viewport().minimized == Some(true));
         self.state.set_in_tray(is_hidden_or_minimized);
         self.state.poll_background_events(ctx);
+        self.sync_tray_icon();
 
         if let Some(upd) = self.state.pending_update.take() {
             let _ = upd.version_label;
@@ -559,9 +767,10 @@ impl eframe::App for AjazzyApp {
 
         match show_custom_titlebar(ctx, &self.state, &self.brand_icon_tex) {
             TitlebarAction::MinimizeToTray => {
+                self.state.set_in_tray(true);
+                self.sync_tray_icon();
                 self.state.save_on_exit();
                 win32_hide_to_tray(&self.hwnd, &self.tray_hidden, ctx);
-                self.state.set_in_tray(true);
                 return;
             }
             TitlebarAction::CloseApp => {
@@ -605,14 +814,22 @@ impl eframe::App for AjazzyApp {
             } else {
                 "Ready".to_owned()
             };
-            self.splash.show(
-                ctx,
-                &self.splash_logo_tex,
-                &splash_status,
-                self.state.lang,
-                self.state.reduce_motion,
-                border_cr,
-            );
+            if let Some(logo_tex) = &self.splash_logo_tex {
+                if !self.splash.show(
+                    ctx,
+                    logo_tex,
+                    &splash_status,
+                    self.state.lang,
+                    self.state.reduce_motion,
+                    border_cr,
+                ) {
+                    self.splash_logo_tex = None;
+                    trim_process_working_set();
+                }
+            }
+        } else if self.splash_logo_tex.is_some() {
+            self.splash_logo_tex = None;
+            trim_process_working_set();
         }
 
         // Crisp 1px outer frame around our borderless window (rounded on Windows 11)
@@ -632,8 +849,10 @@ impl eframe::App for AjazzyApp {
         ground().to_normalized_gamma_f32()
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
+        self.tray_bat_sync.stop();
         self._tray = None;
+        self.state.thock.set_suspended(true);
         self.save_on_exit_once();
         self.state.hid.request_shutdown();
     }
@@ -926,25 +1145,32 @@ fn show_sidebar(ctx: &egui::Context, app: &mut AppState) {
                             if app.is_hfd() {
                                 if app.is_24g() {
                                     compact_device_pill(ui, Some(Icon::Radio), "2.4G", p.surface, p.ink_2, p.line);
-
-                                    let bat = app.hfd_device_info.battery_level.min(100);
-                                    let chg = app.hfd_device_info.charge_status != 0;
-                                    let bat_txt = if bat == 0 && !chg {
-                                        "--%".to_owned()
-                                    } else {
-                                        format!("{bat}%")
-                                    };
-                                    compact_device_pill(
-                                        ui,
-                                        Some(if chg { Icon::BatteryCharging } else { Icon::Battery }),
-                                        &bat_txt,
-                                        if chg { p.ok_bg } else { p.surface },
-                                        if chg { p.ok } else { p.ink_2 },
-                                        if chg { p.ok_border } else { p.line },
-                                    );
                                 } else {
                                     compact_device_pill(ui, Some(Icon::Usb), "USB-C", p.surface, p.ink_2, p.line);
                                 }
+
+                                let bat = app.hfd_device_info.battery_level.min(100);
+                                let chg = app.hfd_device_info.charge_status != 0;
+                                let bat_txt = if bat == 0 && !chg {
+                                    "--%".to_owned()
+                                } else {
+                                    format!("{bat}%")
+                                };
+                                let (b_bg, b_fg, b_brd) = if chg {
+                                    (p.ok_bg, p.ok, p.ok_border)
+                                } else if bat > 0 && bat <= 20 {
+                                    (p.danger_bg, p.danger, p.danger_border)
+                                } else {
+                                    (p.surface, p.ink_2, p.line)
+                                };
+                                compact_device_pill(
+                                    ui,
+                                    Some(if chg { Icon::BatteryCharging } else { Icon::Battery }),
+                                    &bat_txt,
+                                    b_bg,
+                                    b_fg,
+                                    b_brd,
+                                );
 
                                 let hz = if app.is_24g() {
                                     if app.he_profile.game_mode.wireless_report_rate > 0 {
@@ -1544,7 +1770,7 @@ pub fn show_stage_topbar(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
             Pos2::new(rect.left() + 27.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             snd_lbl,
-            font,
+            font.clone(),
             col,
         );
         if resp.clicked() {
@@ -1669,8 +1895,27 @@ fn main() {
             height: h,
         });
 
+    use eframe::egui_wgpu::{wgpu, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+
+    let mut wgpu_setup = WgpuSetupCreateNew::default();
+    wgpu_setup.instance_descriptor.backends = wgpu::Backends::VULKAN | wgpu::Backends::DX12;
+    wgpu_setup.power_preference = wgpu::PowerPreference::HighPerformance;
+    wgpu_setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
+        let compatible = |a: &wgpu::Adapter| surface.is_none_or(|s| a.is_surface_supported(s));
+        adapters
+            .iter()
+            .find(|a| a.get_info().backend == wgpu::Backend::Vulkan && compatible(a))
+            .or_else(|| adapters.iter().find(|a| compatible(a)))
+            .cloned()
+            .ok_or_else(|| "No compatible Vulkan/GPU adapter found".to_owned())
+    }));
+
     let options = eframe::NativeOptions {
         viewport,
+        wgpu_options: WgpuConfiguration {
+            wgpu_setup: WgpuSetup::CreateNew(wgpu_setup),
+            ..Default::default()
+        },
         ..Default::default()
     };
 

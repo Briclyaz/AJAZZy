@@ -165,6 +165,15 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
             ui.separator();
             if labeled_toggle(
                 ui,
+                &mut app.tray_battery_icon,
+                if ru { "Отображать заряд батареи в трее Windows" } else { "Show battery level in Windows tray" },
+            ) {
+                settings_dirty = true;
+            }
+
+            ui.separator();
+            if labeled_toggle(
+                ui,
                 &mut app.reduce_motion,
                 if ru { "Уменьшить анимации (Reduce motion)" } else { "Reduce UI motion & transitions" },
             ) {
@@ -465,9 +474,16 @@ fn show_qc_sticker_card(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                         let m_lbl = translate_hfd_mode_name(app.lang, app.he_profile.lighting.mode, meta);
                         let sw = Color32::from_rgb(app.he_profile.lighting.red, app.he_profile.lighting.green, app.he_profile.lighting.blue);
                         row("LIGHTING", format!("{m_lbl} (#{:02X}{:02X}{:02X})", sw.r(), sw.g(), sw.b()), Some(sw));
-                        if app.is_24g() {
-                            row("BATTERY", format!("{}%", app.hfd_device_info.battery_level), None);
-                        }
+                        let bat = app.hfd_device_info.battery_level.min(100);
+                        let chg = app.hfd_device_info.charge_status != 0;
+                        let bat_str = if bat == 0 && !chg {
+                            "--%".to_owned()
+                        } else if chg {
+                            format!("{bat}% ⚡")
+                        } else {
+                            format!("{bat}%")
+                        };
+                        row("BATTERY", bat_str, None);
                     } else {
                         let rate = POLLING_RATES.get(app.ev_options.polling_rate as usize).copied().unwrap_or("1000 Hz");
                         row("POLLING", rate.to_owned(), None);

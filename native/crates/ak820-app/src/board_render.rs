@@ -178,7 +178,7 @@ struct CapPostOverlay {
 }
 
 #[derive(Clone)]
-struct BoardAnimCache {
+pub(crate) struct BoardAnimCache {
     scale_q: i32,
     ppp_q: i32,
     legend_galleys: Vec<Option<Arc<Galley>>>,
@@ -186,14 +186,14 @@ struct BoardAnimCache {
     extra_galleys: HashMap<(u8, u16), HashMap<String, Arc<Galley>>>,
     extra_galleys_count: usize,
     overlays_scratch: Vec<CapPostOverlay>,
-    press_v: [f32; NUM_KEYS],
-    hover_v: [f32; NUM_KEYS],
-    last_press_t: [f32; NUM_KEYS],
-    prev_down: [bool; NUM_KEYS],
-    last_any_press_t: f32,
-    last_press_row: usize,
-    last_press_cx: f32,
-    last_press_cy: f32,
+    pub(crate) press_v: [f32; NUM_KEYS],
+    pub(crate) hover_v: [f32; NUM_KEYS],
+    pub(crate) last_press_t: [f32; NUM_KEYS],
+    pub(crate) prev_down: [bool; NUM_KEYS],
+    pub(crate) last_any_press_t: f32,
+    pub(crate) last_press_row: usize,
+    pub(crate) last_press_cx: f32,
+    pub(crate) last_press_cy: f32,
 }
 
 impl Default for BoardAnimCache {
@@ -203,7 +203,7 @@ impl Default for BoardAnimCache {
 }
 
 impl BoardAnimCache {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             scale_q: -1,
             ppp_q: -1,
@@ -391,10 +391,10 @@ impl BoardAnimCache {
 }
 
 #[derive(Clone, Copy)]
-struct EvaluatedLed {
-    hue_rgb: Color32,
-    amp: f32,
-    vis: f32,
+pub(crate) struct EvaluatedLed {
+    pub(crate) hue_rgb: Color32,
+    pub(crate) amp: f32,
+    pub(crate) vis: f32,
 }
 
 #[inline]
@@ -405,7 +405,7 @@ pub fn key_id_for_domain(k: &Ak820MaxKeyDef, domain: BoardIdDomain) -> u8 {
     }
 }
 
-fn short_legend(k: &Ak820MaxKeyDef) -> &'static str {
+pub(crate) fn short_legend(k: &Ak820MaxKeyDef) -> &'static str {
     match k.label {
         "BackSpace" => "Bksp",
         "CapsLock" => "CapsLock",
@@ -426,7 +426,7 @@ fn short_legend(k: &Ak820MaxKeyDef) -> &'static str {
     }
 }
 
-fn shifted_legend(label: &str) -> Option<&'static str> {
+pub(crate) fn shifted_legend(label: &str) -> Option<&'static str> {
     match label {
         "`" => Some("~"),
         "1" => Some("!"),
@@ -454,7 +454,7 @@ fn shifted_legend(label: &str) -> Option<&'static str> {
 }
 
 /// AK820 MAX ULTRA HE diagonal sunset coral-peach -> dusty rose -> matte obsidian keycap colors.
-fn max_he_sunset_colors(k: &Ak820MaxKeyDef) -> (Color32, Color32, Color32, Color32) {
+pub(crate) fn max_he_sunset_colors(k: &Ak820MaxKeyDef) -> (Color32, Color32, Color32, Color32) {
     let cx = ((k.x + k.w * 0.5) - 100.0) / 474.0;
     let cy = ((k.y + k.h * 0.5) - 17.0) / 185.0;
 
@@ -501,7 +501,7 @@ fn max_he_sunset_colors(k: &Ak820MaxKeyDef) -> (Color32, Color32, Color32, Color
     (top, mid, skirt, legend)
 }
 
-fn classic_ak820_colors(k: &Ak820MaxKeyDef) -> (Color32, Color32, Color32, Color32) {
+pub(crate) fn classic_ak820_colors(k: &Ak820MaxKeyDef) -> (Color32, Color32, Color32, Color32) {
     match k.tone {
         KeyTone::Accent => (
             Color32::from_rgb(0xDE, 0xB3, 0x12),
@@ -539,7 +539,7 @@ fn key_is_in_zone(k: &Ak820MaxKeyDef, zone: Option<u8>) -> bool {
     }
 }
 
-fn eval_sim_led(
+pub(crate) fn eval_sim_led(
     idx: usize,
     k: &Ak820MaxKeyDef,
     sim: &LightingSimParams,
@@ -1062,6 +1062,46 @@ fn draw_tiny_battery_glyph(painter: &egui::Painter, center: Pos2, scale: f32, co
     );
 }
 
+pub(crate) fn resolve_key_appearance(
+    k: &Ak820MaxKeyDef,
+    kid: u8,
+    state: &BoardRenderState<'_>,
+    led_eval: Option<EvaluatedLed>,
+    wake_t: f32,
+) -> (Color32, Color32, Color32, Color32, f32) {
+    let (mut cap_top, mut cap_mid, mut cap_skirt, mut cap_legend) = match state.model {
+        BoardVisualModel::Ak820Classic => classic_ak820_colors(k),
+        BoardVisualModel::Ak820MaxUltraHe => max_he_sunset_colors(k),
+    };
+
+    if let Some(c) = state.per_key_colors.and_then(|m| m.get(&kid).copied()) {
+        if c[0] > 6 || c[1] > 6 || c[2] > 6 {
+            let target = Color32::from_rgb(c[0], c[1], c[2]);
+            cap_top = lerp_color(cap_top, target, 0.42);
+            cap_mid = lerp_color(cap_mid, target, 0.42);
+            cap_skirt = lerp_color(cap_skirt, target, 0.48);
+        }
+    }
+
+    let eff_glow = led_eval
+        .map(|e| (e.amp * e.vis * wake_t).clamp(0.0, 1.0))
+        .unwrap_or(0.0);
+    if let Some(ev) = led_eval {
+        if eff_glow > 0.02 {
+            let cap_lum = 0.299 * cap_top.r() as f32
+                + 0.587 * cap_top.g() as f32
+                + 0.114 * cap_top.b() as f32;
+            let skirt_mix = if cap_lum < 110.0 { 0.20 } else { 0.14 };
+            cap_skirt = lerp_color(cap_skirt, ev.hue_rgb, skirt_mix * eff_glow);
+
+            let leg_mix = if cap_lum < 115.0 { 0.52 } else { 0.26 };
+            cap_legend = lerp_color(cap_legend, ev.hue_rgb, leg_mix * eff_glow);
+        }
+    }
+
+    (cap_top, cap_mid, cap_skirt, cap_legend, eff_glow)
+}
+
 pub fn show_board(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash + Copy,
@@ -1462,36 +1502,8 @@ pub fn show_board(
         );
 
         let led_eval = resolved_leds[idx];
-        let (mut cap_top, mut cap_mid, mut cap_skirt, mut cap_legend) = match state.model {
-            BoardVisualModel::Ak820Classic => classic_ak820_colors(k),
-            BoardVisualModel::Ak820MaxUltraHe => max_he_sunset_colors(k),
-        };
-
-        if let Some(c) = state.per_key_colors.and_then(|m| m.get(&kid).copied()) {
-            if c[0] > 6 || c[1] > 6 || c[2] > 6 {
-                let target = Color32::from_rgb(c[0], c[1], c[2]);
-                cap_top = lerp_color(cap_top, target, 0.42);
-                cap_mid = lerp_color(cap_mid, target, 0.42);
-                cap_skirt = lerp_color(cap_skirt, target, 0.48);
-            }
-        }
-
-        // Subtle skirt bounce + shine-through legend tinting (never paint harsh neon outlines over caps!)
-        let eff_glow = led_eval
-            .map(|e| (e.amp * e.vis * wake_t).clamp(0.0, 1.0))
-            .unwrap_or(0.0);
-        if let Some(ev) = led_eval {
-            if eff_glow > 0.02 {
-                let cap_lum = 0.299 * cap_top.r() as f32
-                    + 0.587 * cap_top.g() as f32
-                    + 0.114 * cap_top.b() as f32;
-                let skirt_mix = if cap_lum < 110.0 { 0.20 } else { 0.14 };
-                cap_skirt = lerp_color(cap_skirt, ev.hue_rgb, skirt_mix * eff_glow);
-
-                let leg_mix = if cap_lum < 115.0 { 0.52 } else { 0.26 };
-                cap_legend = lerp_color(cap_legend, ev.hue_rgb, leg_mix * eff_glow);
-            }
-        }
+        let (cap_top, cap_mid, cap_skirt, cap_legend, _eff_glow) =
+            resolve_key_appearance(k, kid, state, led_eval, wake_t);
 
         painter.rect_filled(rect, r_outer, cap_skirt);
 

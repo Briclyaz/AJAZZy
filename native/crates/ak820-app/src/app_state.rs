@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use ak820_audio::ThockPlayer;
@@ -132,7 +133,9 @@ pub struct AppState {
     pub reduce_motion: bool,
     pub hide_to_tray_on_close: bool,
     pub dark_mode: bool,
+    pub tray_battery_icon: bool,
     pub in_tray: bool,
+    pub ui_wake_paused: Arc<AtomicBool>,
     pub trouble_open: bool,
     pub next_toast_id: u64,
     pub tab_entered_at: Instant,
@@ -230,9 +233,13 @@ impl AppState {
             .unwrap_or_else(default_hfd_device_info);
 
         let (ev_tx, hid_rx) = mpsc::channel();
+        let ui_wake_paused = Arc::new(AtomicBool::new(false));
+        let wake_paused_hid = Arc::clone(&ui_wake_paused);
         let wake_ctx = ctx.clone();
         let hid = HidService::spawn(ev_tx, move || {
-            wake_ctx.request_repaint();
+            if !wake_paused_hid.load(Ordering::Acquire) {
+                wake_ctx.request_repaint();
+            }
         });
         hid.logger.set_capacity(if settings.enable_capture {
             ak820_hid::service::CAPTURE_LOG_CAP
@@ -286,7 +293,9 @@ impl AppState {
             reduce_motion: prefs.reduce_motion,
             hide_to_tray_on_close: prefs.hide_to_tray_on_close,
             dark_mode: prefs.dark_mode,
+            tray_battery_icon: prefs.tray_battery_icon,
             in_tray: false,
+            ui_wake_paused,
             trouble_open: false,
             next_toast_id: 1,
             tab_entered_at: Instant::now(),
@@ -384,11 +393,16 @@ impl AppState {
         }
         self.update_status = UpdateUiStatus::Checking;
         let wake_ctx = ctx.clone();
+        let wake_paused = Arc::clone(&self.ui_wake_paused);
         spawn_update_check(
             crate::APP_VERSION,
             manual,
             self.update_tx.clone(),
-            move || wake_ctx.request_repaint(),
+            move || {
+                if !wake_paused.load(Ordering::Acquire) {
+                    wake_ctx.request_repaint();
+                }
+            },
         );
     }
 
@@ -410,6 +424,7 @@ impl AppState {
             return;
         }
         self.in_tray = hidden;
+        self.ui_wake_paused.store(hidden, Ordering::Release);
         self.hid.set_ui_wake_paused(hidden);
         self.thock.set_suspended(hidden || !self.key_sound);
         if hidden {
@@ -421,6 +436,8 @@ impl AppState {
                 self.he_calibration.simulating = false;
                 self.he_sim_requested = false;
             }
+        } else {
+            self.hfd_battery_poll_at = None;
         }
     }
 
@@ -521,6 +538,7 @@ impl AppState {
         p.he_switch_idx = self.he_switch_idx;
         p.he_live_monitor = self.he_live_monitor;
         p.dark_mode = self.dark_mode;
+        p.tray_battery_icon = self.tray_battery_icon;
         if let Some(d) = &self.device_info {
             p.last_device = Some(LastDevice {
                 vid: d.vendor_id,
@@ -938,11 +956,11 @@ impl AppState {
             ctx.request_repaint_after(Duration::from_millis(150));
         }
 
-        // Periodic 2.4G battery poll every 45s when wireless
-        if self.connected && self.is_hfd() && self.is_24g() {
+        // Periodic battery poll every 60s while window is active (both USB-C and 2.4G)
+        if !self.in_tray && self.connected && self.is_hfd() {
             let due = self
                 .hfd_battery_poll_at
-                .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(45));
+                .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(60));
             if due {
                 self.hfd_battery_poll_at = Some(now);
                 self.hid.send(HidCommand::HfdPollLiveBattery {
@@ -1154,9 +1172,14 @@ impl AppState {
                 self.busy = None;
                 self.ev_reads = reads;
             }
-            HidEvent::HfdStateLoaded(profile, dev_info, _batt, prof_idx) => {
+            HidEvent::HfdStateLoaded(profile, mut dev_info, batt, prof_idx) => {
                 self.busy = None;
                 self.set_he_profile(*profile);
+                if let Some(b) = batt {
+                    dev_info.battery_level = b.min(100);
+                } else {
+                    dev_info.battery_level = dev_info.battery_level.min(100);
+                }
                 self.hfd_device_info = dev_info;
                 self.onboard_profile_idx = prof_idx;
                 self.hfd_led_dirty_at = None;
@@ -1356,8 +1379,14 @@ impl AppState {
                 self.he_calibration.simulating = false;
                 self.he_sim_unsupported = true;
             }
-            HidEvent::HfdBatteryUpdated(pct) => {
-                self.hfd_device_info.battery_level = pct;
+            HidEvent::HfdBatteryUpdated {
+                level,
+                charge_status,
+            } => {
+                self.hfd_device_info.battery_level = level.min(100);
+                if let Some(cs) = charge_status {
+                    self.hfd_device_info.charge_status = cs;
+                }
             }
             HidEvent::HfdAsync(async_ev) => match async_ev {
                 ak820_proto::hfd_protocol::HfdAsyncEvent::Disconnect24g => {

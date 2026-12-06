@@ -61,6 +61,8 @@ pub struct AppPrefs {
     pub he_live_monitor: bool,
     #[serde(default)]
     pub dark_mode: bool,
+    #[serde(default)]
+    pub tray_battery_icon: bool,
 }
 
 fn default_true() -> bool {
@@ -78,6 +80,7 @@ impl Default for AppPrefs {
             he_switch_idx: 0,
             he_live_monitor: true,
             dark_mode: false,
+            tray_battery_icon: false,
         }
     }
 }
@@ -507,6 +510,11 @@ impl PortableStore {
                         prefs.dark_mode = b;
                     }
                 }
+                "tray_battery_icon" => {
+                    if let Some(b) = parse_cfg_bool(val) {
+                        prefs.tray_battery_icon = b;
+                    }
+                }
                 "enable_capture" => {
                     if let Some(b) = parse_cfg_bool(val) {
                         settings.enable_capture = b;
@@ -603,6 +611,7 @@ impl PortableStore {
         out.push_str(&format!("he_switch_idx={}\n", prefs.he_switch_idx));
         out.push_str(&format!("he_live_monitor={}\n", prefs.he_live_monitor));
         out.push_str(&format!("dark_mode={}\n", prefs.dark_mode));
+        out.push_str(&format!("tray_battery_icon={}\n", prefs.tray_battery_icon));
         if let Some(ld) = prefs.last_device {
             out.push_str(&format!("last_device_vid=0x{:04x}\n", ld.vid));
             out.push_str(&format!("last_device_pid=0x{:04x}\n", ld.pid));
@@ -659,6 +668,7 @@ mod tests {
             he_switch_idx: 2,
             he_live_monitor: false,
             dark_mode: true,
+            tray_battery_icon: true,
         };
 
         store.save_text_config(&s, &p);

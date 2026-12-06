@@ -12,7 +12,7 @@ use ak820_proto::hfd_protocol::{
     build_hfd_set_keymap_packets, build_hfd_set_led_effect_packets,
     build_hfd_set_macro_packets, build_hfd_set_magnetic_rt_packets,
     build_hfd_set_profile_packet, build_hfd_simulation_start_packet,
-    build_hfd_simulation_stop_packet, build_hfd_usb_live_rgb_packets,
+    build_hfd_simulation_stop_packet,
     calculate_hfd_macro_usage_bytes, decode_hfd_keymap, default_hfd_custom_leds,
     default_hfd_game_mode, default_hfd_led_effect, default_hfd_magnetic_rt, get_connect_type,
     hfd_cmd, hfd_reset_subcmd, parse_hfd_async_event, parse_hfd_calibration_poll_v2_reply, parse_hfd_custom_led_data, parse_hfd_device_info,
@@ -314,7 +314,10 @@ pub enum HidEvent {
     HfdSimulationStarted,
     HfdSimulationStopped,
     HfdSimulationUnavailable,
-    HfdBatteryUpdated(u8),
+    HfdBatteryUpdated {
+        level: u8,
+        charge_status: Option<u8>,
+    },
     HfdAsync(HfdAsyncEvent),
     Error {
         context: String,
@@ -424,6 +427,21 @@ impl HidService {
                 }
             }
             let _ = cmd_tx.send(HidCommand::Shutdown);
+        }
+    }
+
+    /// Returns a thread-safe closure to request a lightweight battery poll from background timers.
+    pub fn poll_battery_handle(&self) -> impl Fn(u8, u8) + Send + Sync + 'static {
+        let shutting_down = self.shutting_down.clone();
+        let cmd_tx = self.cmd_tx.clone();
+        move |lighting_version: u8, frame_version: u8| {
+            if !shutting_down.load(Ordering::Acquire) {
+                let _ = cmd_tx.send(HidCommand::HfdPollLiveBattery {
+                    key_ids: Vec::new(),
+                    lighting_version,
+                    frame_version,
+                });
+            }
         }
     }
 }
@@ -1236,23 +1254,66 @@ fn worker_loop(
                     .info
                     .connect_type
                     .unwrap_or_else(|| get_connect_type(conn.info.vendor_id, conn.info.product_id));
-                if ct == ConnectType::Dongle24g {
-                    if lighting_version == 1 && ps == 64 {
-                        let pkts = build_hfd_24g_live_rgb64_packets(&key_ids);
-                        if let Ok(Some(res)) = run_hfd_tx(conn, &logger, hfd_cmd::GET_ALL_LIGHTS_RGB_24G_64_BYTE, &pkts, 0, 2, 400, true, false, false, true) {
-                            let (bat, _) = unpack_hfd_24g_live_rgb64(&res.replies, &key_ids);
-                            emit_quiet(&ev_tx, &wake, &ui_wake_paused, HidEvent::HfdBatteryUpdated(bat));
-                        }
-                    } else {
-                        let pkts = build_hfd_24g_live_rgb32_packets(key_ids.len());
-                        if let Ok(Some(res)) = run_hfd_tx(conn, &logger, hfd_cmd::GET_ALL_LIGHTS_RGB_24G, &pkts, 0, 2, 400, false, false, true, false) {
-                            let (bat, _) = unpack_hfd_24g_live_rgb32(&res.replies, &key_ids);
-                            emit_quiet(&ev_tx, &wake, &ui_wake_paused, HidEvent::HfdBatteryUpdated(bat));
+                let mut queried_info = false;
+                if let Ok(Some(di_res)) = run_hfd_tx(
+                    conn,
+                    &logger,
+                    hfd_cmd::GET_DEVICE_INFO,
+                    &build_hfd_get_device_info_packets(ps),
+                    48,
+                    2,
+                    500,
+                    true,
+                    false,
+                    false,
+                    false,
+                ) {
+                    if let Some(di) = parse_hfd_device_info(&di_res.payload) {
+                        if di.battery_level > 0 || di.charge_status != 0 || ct != ConnectType::Dongle24g {
+                            emit_quiet(
+                                &ev_tx,
+                                &wake,
+                                &ui_wake_paused,
+                                HidEvent::HfdBatteryUpdated {
+                                    level: di.battery_level.min(100),
+                                    charge_status: Some(di.charge_status),
+                                },
+                            );
+                            queried_info = di.battery_level > 0;
                         }
                     }
-                } else {
-                    let pkts = build_hfd_usb_live_rgb_packets(ps);
-                    let _ = run_hfd_tx(conn, &logger, hfd_cmd::GET_ALL_LIGHTS_RGB, &pkts, 512, 1, 400, true, false, false, false);
+                }
+                if ct == ConnectType::Dongle24g && !queried_info {
+                    let poll_keys = if key_ids.is_empty() { vec![0] } else { key_ids };
+                    if lighting_version == 1 && ps == 64 {
+                        let pkts = build_hfd_24g_live_rgb64_packets(&poll_keys);
+                        if let Ok(Some(res)) = run_hfd_tx(conn, &logger, hfd_cmd::GET_ALL_LIGHTS_RGB_24G_64_BYTE, &pkts, 0, 2, 400, true, false, false, true) {
+                            let (bat, _) = unpack_hfd_24g_live_rgb64(&res.replies, &poll_keys);
+                            emit_quiet(
+                                &ev_tx,
+                                &wake,
+                                &ui_wake_paused,
+                                HidEvent::HfdBatteryUpdated {
+                                    level: bat.min(100),
+                                    charge_status: None,
+                                },
+                            );
+                        }
+                    } else {
+                        let pkts = build_hfd_24g_live_rgb32_packets(poll_keys.len());
+                        if let Ok(Some(res)) = run_hfd_tx(conn, &logger, hfd_cmd::GET_ALL_LIGHTS_RGB_24G, &pkts, 0, 2, 400, false, false, true, false) {
+                            let (bat, _) = unpack_hfd_24g_live_rgb32(&res.replies, &poll_keys);
+                            emit_quiet(
+                                &ev_tx,
+                                &wake,
+                                &ui_wake_paused,
+                                HidEvent::HfdBatteryUpdated {
+                                    level: bat.min(100),
+                                    charge_status: None,
+                                },
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -1692,20 +1753,8 @@ fn hfd_refresh_all_inner(
     let fv = di.frame_version;
     let timeout = if fv == 1 { 2000 } else { 800 };
 
-    let ct = conn
-        .info
-        .connect_type
-        .unwrap_or_else(|| get_connect_type(di.vid, di.pid));
-    let bat = if ct == ConnectType::Dongle24g {
-        Some(di.battery_level)
-    } else {
-        None
-    };
-    let chg = if ct == ConnectType::Dongle24g {
-        di.charge_status
-    } else {
-        0
-    };
+    let bat = Some(di.battery_level.min(100));
+    let chg = di.charge_status;
 
     let gm = run_hfd_tx(
         conn,

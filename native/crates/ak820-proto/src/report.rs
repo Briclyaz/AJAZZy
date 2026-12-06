@@ -69,14 +69,13 @@ fn format_hfd_section(out: &mut Vec<String>, reads: &KeyboardReads, info: Option
 
     let is_24g = info.and_then(|i| i.connect_type) == Some(crate::types::ConnectType::Dongle24g);
     let bat = reads.hfd_battery.or_else(|| {
-        if is_24g {
-            reads
-                .hfd_device_info
-                .as_ref()
-                .map(|di| (di.battery_level, di.charge_status == 1))
-        } else {
-            None
-        }
+        reads.hfd_device_info.as_ref().and_then(|di| {
+            if is_24g || di.battery_level > 0 || di.charge_status != 0 {
+                Some((di.battery_level.min(100), di.charge_status != 0))
+            } else {
+                None
+            }
+        })
     });
     if let Some((level, charging)) = bat {
         out.push(format!(

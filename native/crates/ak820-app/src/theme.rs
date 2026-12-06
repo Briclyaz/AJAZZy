@@ -292,18 +292,13 @@ fn install_fonts(ctx: &egui::Context) {
     const INTER_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.ttf");
     const INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
 
-    let mut fonts = FontDefinitions::default();
+    let mut fonts = FontDefinitions::empty();
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_owned());
     let font_dir = std::path::PathBuf::from(windir).join("Fonts");
 
     let try_load = |name: &str| -> Option<Vec<u8>> { std::fs::read(font_dir.join(name)).ok() };
 
     let inter_tweak = egui::epaint::text::FontTweak::default();
-    let sym_tweak = egui::epaint::text::FontTweak {
-        scale: 0.95,
-        y_offset_factor: -0.03,
-        ..Default::default()
-    };
 
     fonts.font_data.insert(
         "inter_regular".to_owned(),
@@ -317,12 +312,6 @@ fn install_fonts(ctx: &egui::Context) {
         "inter_semibold".to_owned(),
         Arc::new(FontData::from_static(INTER_SEMIBOLD).tweak(inter_tweak)),
     );
-    if let Some(bytes) = try_load("seguisym.ttf") {
-        fonts.font_data.insert(
-            "segoe_sym".to_owned(),
-            Arc::new(FontData::from_owned(bytes).tweak(sym_tweak)),
-        );
-    }
     if let Some(bytes) = try_load("consola.ttf") {
         fonts.font_data.insert(
             "consolas".to_owned(),
@@ -346,68 +335,27 @@ fn install_fonts(ctx: &egui::Context) {
 
     fonts.families.insert(
         FontFamily::Proportional,
-        existing(&[
-            "inter_regular",
-            "segoe_sym",
-            "NotoEmoji-Regular",
-            "emoji-icon-font",
-        ]),
+        existing(&["inter_regular"]),
     );
     fonts.families.insert(
         medium_family(),
-        existing(&[
-            "inter_medium",
-            "inter_regular",
-            "segoe_sym",
-            "NotoEmoji-Regular",
-            "emoji-icon-font",
-        ]),
+        existing(&["inter_medium", "inter_regular"]),
     );
     fonts.families.insert(
         semibold_family(),
-        existing(&[
-            "inter_semibold",
-            "inter_medium",
-            "inter_regular",
-            "segoe_sym",
-            "NotoEmoji-Regular",
-            "emoji-icon-font",
-        ]),
+        existing(&["inter_semibold", "inter_medium", "inter_regular"]),
     );
     fonts.families.insert(
         bold_family(),
-        existing(&[
-            "inter_semibold",
-            "inter_medium",
-            "inter_regular",
-            "segoe_sym",
-            "NotoEmoji-Regular",
-            "emoji-icon-font",
-        ]),
+        existing(&["inter_semibold", "inter_medium", "inter_regular"]),
     );
     fonts.families.insert(
         FontFamily::Monospace,
-        existing(&[
-            "consolas",
-            "inter_regular",
-            "segoe_sym",
-            "Hack",
-            "NotoEmoji-Regular",
-            "emoji-icon-font",
-        ]),
+        existing(&["consolas", "inter_regular"]),
     );
     fonts.families.insert(
         mono_bold_family(),
-        existing(&[
-            "consolas_b",
-            "consolas",
-            "inter_semibold",
-            "inter_regular",
-            "segoe_sym",
-            "Hack",
-            "NotoEmoji-Regular",
-            "emoji-icon-font",
-        ]),
+        existing(&["consolas_b", "consolas", "inter_semibold", "inter_regular"]),
     );
 
     ctx.set_fonts(fonts);
@@ -1107,6 +1055,140 @@ pub fn generate_splash_logo_rgba() -> (Vec<u8>, u32, u32) {
     (bytes.to_vec(), 192, 192)
 }
 
+/// Renders a crisp 32x32 Windows 11 Fluent-style horizontal battery tray icon
+/// (thin rounded monochrome outline, transparent background, rounded fill bar,
+/// low-battery alert tint <=20%, and notched lightning bolt when charging).
+pub fn generate_battery_tray_icon_rgba(
+    pct: u8,
+    charging: bool,
+    light_taskbar: bool,
+) -> (Vec<u8>, u32, u32) {
+    const W: usize = 32;
+    const H: usize = 32;
+    let mut rgba = vec![0u8; W * H * 4];
+    let pct = pct.min(100);
+
+    // Distance to rounded axis-aligned box [x0..x1, y0..y1] with corner radius r (<= 0 inside).
+    #[inline]
+    fn sd_round_box(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> f32 {
+        let cx = (x0 + x1) * 0.5;
+        let cy = (y0 + y1) * 0.5;
+        let hw = (x1 - x0) * 0.5 - r;
+        let hh = (y1 - y0) * 0.5 - r;
+        let qx = (px - cx).abs() - hw;
+        let qy = (py - cy).abs() - hh;
+        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+    }
+
+    #[inline]
+    fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+        let pax = px - ax;
+        let pay = py - ay;
+        let bax = bx - ax;
+        let bay = by - ay;
+        let h = ((pax * bax + pay * bay) / (bax * bax + bay * bay).max(1e-6)).clamp(0.0, 1.0);
+        (pax - bax * h).hypot(pay - bay * h)
+    }
+
+    #[inline]
+    fn blend_px(buf: &mut [u8], x: usize, y: usize, col: [u8; 3], cov: f32) {
+        let cov = cov.clamp(0.0, 1.0);
+        if cov <= 0.004 {
+            return;
+        }
+        let idx = (y * W + x) * 4;
+        let prev_a = buf[idx + 3] as f32 / 255.0;
+        let new_a = (prev_a + cov * (1.0 - prev_a)).clamp(0.0, 1.0);
+        if new_a > 0.0 {
+            for c in 0..3 {
+                let pc = buf[idx + c] as f32;
+                let nc = col[c] as f32;
+                buf[idx + c] = ((pc * prev_a * (1.0 - cov) + nc * cov) / new_a).round() as u8;
+            }
+        }
+        buf[idx + 3] = (new_a * 255.0).round() as u8;
+    }
+
+    let fg = if light_taskbar {
+        [0x1B, 0x1D, 0x22]
+    } else {
+        [0xFF, 0xFF, 0xFF]
+    };
+    let bar_col = if pct <= 20 && !charging {
+        if light_taskbar {
+            [0xC4, 0x2B, 0x1C]
+        } else {
+            [0xFF, 0x4D, 0x4F]
+        }
+    } else {
+        fg
+    };
+
+    // Inner fill bar bounds: x: 5.5 .. (5.5 + fill_w), y: 11.5 .. 20.5
+    let max_bar_w = 17.0_f32;
+    let fill_w = if pct == 0 {
+        0.0
+    } else {
+        ((pct as f32 / 100.0) * max_bar_w).clamp(2.2, max_bar_w)
+    };
+
+    for y in 0..H {
+        for x in 0..W {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+
+            // 1. Horizontal Windows 11 battery outline (x: 2..26, y: 8..24, r=3.2, stroke=2.0px)
+            let d_outer = sd_round_box(px, py, 2.0, 8.0, 26.0, 24.0, 3.2);
+            let d_inner = sd_round_box(px, py, 4.0, 10.0, 24.0, 22.0, 1.8);
+            let d_shell = d_outer.max(-d_inner);
+            let cov_shell = (0.6 - d_shell).clamp(0.0, 1.0);
+
+            // 2. Right positive terminal cap (x: 27.2..29.6, y: 12.8..19.2, r=1.1)
+            let d_cap = sd_round_box(px, py, 27.2, 12.8, 29.6, 19.2, 1.1);
+            let cov_cap = (0.6 - d_cap).clamp(0.0, 1.0);
+
+            let cov_frame = cov_shell.max(cov_cap);
+            blend_px(&mut rgba, x, y, fg, cov_frame);
+
+            // 3. Rounded inner charge level bar
+            let mut cov_bar = if fill_w > 0.0 {
+                let d_bar = sd_round_box(px, py, 5.5, 11.5, 5.5 + fill_w, 20.5, 1.3);
+                (0.6 - d_bar).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+
+            // 4. Fluent charging lightning bolt with crisp transparent cutout notch around it
+            if charging {
+                // Crisp Z-shaped bolt spanning diagonally across battery center (x ~11..19, y ~7..25)
+                let d_s1 = sd_segment(px, py, 16.5, 7.5, 11.5, 16.0);
+                let d_s2 = sd_segment(px, py, 11.5, 16.0, 17.5, 16.0);
+                let d_s3 = sd_segment(px, py, 17.5, 16.0, 12.5, 24.5);
+                let d_bolt_core = d_s1.min(d_s2).min(d_s3);
+
+                // Carve clean transparent gap around bolt through the fill & outline so bolt pops cleanly
+                let d_cut = d_bolt_core - 2.3;
+                let cut_mask = (0.6 - d_cut).clamp(0.0, 1.0);
+                if cut_mask > 0.0 {
+                    cov_bar *= 1.0 - cut_mask;
+                    let idx = (y * W + x) * 4;
+                    let keep = 1.0 - cut_mask;
+                    rgba[idx + 3] = ((rgba[idx + 3] as f32) * keep).round() as u8;
+                }
+
+                let cov_bolt = (0.6 - (d_bolt_core - 1.05)).clamp(0.0, 1.0);
+                blend_px(&mut rgba, x, y, fg, cov_bolt);
+            }
+
+            if cov_bar > 0.0 {
+                blend_px(&mut rgba, x, y, bar_col, cov_bar);
+            }
+        }
+    }
+
+    (rgba, W as u32, H as u32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1153,5 +1235,21 @@ mod tests {
         apply_theme_style(&ctx, false);
         assert!(!is_dark_mode());
         assert_eq!(ground(), LIGHT_PALETTE.ground);
+    }
+
+    #[test]
+    fn battery_tray_icon_renders_levels_and_charging_bolt() {
+        let (b0, w, h) = generate_battery_tray_icon_rgba(0, false, false);
+        assert_eq!((w, h), (32, 32));
+        assert_eq!(b0.len(), 32 * 32 * 4);
+
+        let (b80, _, _) = generate_battery_tray_icon_rgba(80, false, false);
+        let (b20, _, _) = generate_battery_tray_icon_rgba(15, false, false);
+        let (b80_chg, _, _) = generate_battery_tray_icon_rgba(80, true, false);
+        let (b80_light, _, _) = generate_battery_tray_icon_rgba(80, false, true);
+        assert_ne!(b0, b80);
+        assert_ne!(b80, b20);
+        assert_ne!(b80, b80_chg);
+        assert_ne!(b80, b80_light);
     }
 }
