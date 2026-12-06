@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.3 BETA] - 2026-12-06
+
+### Added
+
+- **Pure Native Rust Portable Driver (`AK820-Driver.exe`):** Complete native rewrite (`ak820-proto`, `ak820-hid`, `ak820-audio`, `ak820-app`) using Win32 HID directly with zero external runtime DLLs, portable `ak820-data/` storage, and Windows system tray support.
+- **Model-Specific 3D BoardRender:** Distinct visual styling for `AK820 MAX ULTRA HE` (matte black case, `AJAZZ` bezel stamp, diagonal sunset coral-peach-to-black keycaps, black chamfered knob, horizontal `C/W/2.4` LEDs) and classic `AK820` (ash/mustard colorway, silver knurled knob, vertical `C/W/OS` LEDs).
+- **21 Distinct Lighting Animations:** Per-mode procedural and key-reactive animations (`Static`, `Single-Key Light/Extinguish`, `Stars`, `Snowfall`, `Blooming`, `Breath`, `Spectrum Cycle`, `Colorful Fountain`, `Curtain Split`, `Wave`, `Winding Path`, `Trigger Flash`, `Two Birds`, `Ripples`, `Flowing Stream`, `Layered Peaks`, `Slanting Rain`, `Shuttle`, `Heartbeat`) with 4-zone `lightPositionControl` support.
+
+### Changed
+
+- **UI Overhaul & Layout Fixes:** Persistent 248px sidebar without harsh separator lines, centered keyboard stage, non-overlapping bounded two/three-column card layouts across all tabs, OEM top-left double-shot legends (`1!`, `CapsLock`, `Enter ↵`), soft under-cap plate bloom visible even at minimum brightness, and QC inspection card + barcode in Settings.
+- **Performance Optimization:** Batched single-mesh radial glows & top-face gradients, cached legend `Galley`s, zero clip switches inside the key loop, smart 30 FPS / 12 FPS background throttling, and `0%` CPU idle when static/minimized.
+
 ## [0.4.4] - 2026-11-20
 
 ### Added

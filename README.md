@@ -4,21 +4,19 @@
 
 # AJAZZy
 
-**Configure the AJAZZ AK820 & AK820 MAX ULTRA HE keyboards directly in your browser with zero installs.**
+**Native portable Windows HID driver & configurator for AJAZZ AK820 and AK820 MAX ULTRA HE — rewritten in pure Rust (`AK820-Driver.exe`), with zero runtime dependencies.**
 
 <a href="LICENSE"><img alt="license: AGPL v3" src="https://img.shields.io/badge/license-AGPL--3.0-e3b419"></a>
-<a href="package.json"><img alt="version v0.1" src="https://img.shields.io/badge/version-v0.1-5c5f63"></a>
-<a href="https://developer.mozilla.org/docs/Web/API/WebHID_API"><img alt="WebHID API" src="https://img.shields.io/badge/WebHID-API-10b981?logo=googlechrome&logoColor=white"></a>
-<a href="https://react.dev"><img alt="React 18" src="https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black"></a>
-<a href="https://www.typescriptlang.org"><img alt="TypeScript 5.6" src="https://img.shields.io/badge/TypeScript-5.6-3178C6?logo=typescript&logoColor=white"></a>
-<a href="https://vite.dev"><img alt="Vite 5" src="https://img.shields.io/badge/Vite-5-646CFF?logo=vite&logoColor=white"></a>
-<a href="https://nodejs.org"><img alt="Node 18 or newer" src="https://img.shields.io/badge/Node-%E2%89%A518-339933?logo=nodedotjs&logoColor=white"></a>
+<a href="native/Cargo.toml"><img alt="version v0.3 BETA" src="https://img.shields.io/badge/version-v0.3%20BETA-e3b419"></a>
+<a href="https://www.rust-lang.org"><img alt="Rust Native" src="https://img.shields.io/badge/Rust-Native%20Win32%20HID-000000?logo=rust&logoColor=white"></a>
+<a href="https://github.com/emilk/egui"><img alt="egui / eframe" src="https://img.shields.io/badge/UI-eframe%20%2F%20egui-3178C6"></a>
+<a href="https://developer.mozilla.org/docs/Web/API/WebHID_API"><img alt="WebHID API" src="https://img.shields.io/badge/WebHID-Fallback-10b981?logo=googlechrome&logoColor=white"></a>
 
 <p align="center">
   <a href="#features">Features</a> •
-  <a href="#quickstart">Quickstart</a> •
+  <a href="#portable-windows-app-v03-beta">Portable EXE</a> •
+  <a href="#native-rust-development">Build from Source</a> •
   <a href="#protocol">Protocol</a> •
-  <a href="#development">Development</a> •
   <a href="#troubleshooting">Troubleshooting</a>
 </p>
 
@@ -26,13 +24,13 @@
 
 ---
 
-No installation, no background services, and no administrator privileges required. Works on **Windows**, **macOS**, and **Linux** in Google Chrome, Microsoft Edge, and any modern Chromium browser.
+No installation, no browser required, no background vendor services, and no external DLLs. **`AK820-Driver.exe`** (~4.2 MB single portable executable) communicates directly with your keyboard via **Win32 HID** (`hid.dll` / `setupapi.dll`), stores profiles & macros portably in `ak820-data/` beside the executable, and minimizes cleanly to the Windows system tray.
 
-While the official vendor suite is Windows-only, this driver communicates directly with the keyboard over the [WebHID API](https://developer.mozilla.org/docs/Web/API/WebHID_API). The packet framing is reverse-engineered directly from real USB traffic, verified byte-for-byte against hardware captures, and tested on physical AK820 devices.
+The legacy browser-based **WebHID** React/TypeScript frontend is also kept in the repository for macOS/Linux Chromium users.
 
 > **Disclaimer:** Independent open-source project. Not affiliated with or endorsed by AJAZZ.
 >
-> **Fork Notice:** **AJAZZy** is a modified fork of [jaeef/Ajazz-ak820-Webdriver](https://github.com/jaeef/Ajazz-ak820-Webdriver) (original work by Abu Saleh Mohammad Jaeef, licensed under [AGPL-3.0](LICENSE)), updated and extended with modifications by [Briclyaz](https://github.com/Briclyaz).
+> **Fork Notice:** **AJAZZy** is a modified fork of [jaeef/Ajazz-ak820-Webdriver](https://github.com/jaeef/Ajazz-ak820-Webdriver) (original work by Abu Saleh Mohammad Jaeef, licensed under [AGPL-3.0](LICENSE)), rewritten natively in Rust and extended by [Briclyaz](https://github.com/Briclyaz).
 
 ---
 
@@ -40,157 +38,91 @@ While the official vendor suite is Windows-only, this driver communicates direct
 
 | Capability | Highlights |
 |---|---|
-| 💡 **Lighting & Effects** | **AK820 (EVision/Sonix):** Static colors + 17 built-in animations (brightness 0–4, speed 0–4, direction, rainbow).<br>**AK820 MAX ULTRA HE (HFD):** 19 effects + Custom Per-Key (`128`) & Heartbeat (`254`), brightness 1–5, speed 1–5, and LED zone control. |
-| 🎨 **Per-Key RGB Canvas** | Click individual keycaps on the interactive 75% on-screen keyboard (`AK820` column-major or `AK820 MAX HE` row-major layout) to paint custom per-key RGB colors. |
-| 🧲 **Hall Effect (AK820 MAX HE)** | Per-key & multi-select Actuation Point (`0.10–3.30 mm`, `0.01 mm` step), Rapid Trigger (Press/Release RT, Continuous RT, Rampage), switch profiles, Dead Zones (`0.00–0.50 mm`), Stability Mode, Auto-Calibration, Advanced Keys (`DKS`, `SOCD`, `RS`, `MT`, `TGL`, `END`, `MPT`), and V1/V2 Sensor Calibration + Live Travel Test. |
-| ⌨️ **Key Remapping & Layers** | **AK820:** Remap standard HID keycodes.<br>**AK820 MAX HE:** Base & Fn layers (`128` slots) with standard keys, mouse, consumer media, combos (`CB`), and macros. |
-| ⚡ **Macro Engine** | **AK820:** 20-char sequence macro.<br>**AK820 MAX HE:** Multi-macro directory & action stream editor (`0x15`/`0x25`, keyboard & mouse press/release delays). |
-| 🎛️ **Hardware Options** | **AK820:** Win Lock, WASD swap, 125–1000 Hz.<br>**AK820 MAX HE:** 1000–8000 Hz polling, Win/Alt+Tab/Alt+F4 locks, sleep timeout, OS mode (Win/Mac/iOS/Android), NKRO, presets, and factory/calibration reset. |
-| 💾 **Profiles & Backups** | Browser-persisted lighting & full `HeProfile` profiles, onboard profile slot switching (`0x90`), and official AJAZZ backup JSON import/export (`keyboard_default.json` / `keyboard_game.json` compatible). |
-| 🌐 **RU / EN & Diagnostics** | Built-in **English / Russian** switcher, Demo Mode switcher (**AK820** vs **AK820 MAX ULTRA HE**), optional **Packet Capture & Hex Inspector** (Settings toggle), and plain-text diagnostics report. |
+| 🖥️ **Native Portable `.exe`** | Pure Rust (`eframe` / `egui` + OpenGL + Win32 HID), statically linked with zero external runtime DLLs, system tray integration, and `0%` CPU idle usage. |
+| 🎨 **Dual Model Visuals** | Automatically adapts the 3D keyboard stage to the connected/demo model:<br>**AK820 MAX ULTRA HE:** matte black chassis, `AJAZZ` front bezel mark, diagonal sunset coral-peach-to-black keycaps, black chamfered knob, and horizontal `C / W / 2.4` LEDs.<br>**AK820 (Classic):** ash/charcoal colorway with mustard `Esc`/`Enter`/`Space`, silver knurled knob, and vertical `C / W / OS` LEDs. |
+| 💡 **Lighting & Effects** | **21 distinct procedural & reactive preview animations** (`Static`, `Single-Key Light/Extinguish`, `Stars`, `Snowfall`, `Blooming`, `Breath`, `Spectrum Cycle`, `Colorful Fountain`, `Curtain Split`, `Wave`, `Winding Path`, `Trigger Flash`, `Two Birds`, `Ripples`, `Flowing Stream`, `Layered Peaks`, `Slanting Rain`, `Shuttle`, `Heartbeat`), batched mesh rendering (~30 FPS active / ~12 FPS unfocused), direction & speed controls, `Random colours`, and 4-zone `lightPositionControl` (`All / Upper / Lower / Off`). |
+| 🖌️ **Per-Key RGB Canvas** | Click or drag-marquee select keycaps on the 75% board to paint per-key RGB colors (`AK820` column-major or `AK820 MAX HE` row-major slots). |
+| 🧲 **Hall Effect (AK820 MAX HE)** | Per-key & multi-select Actuation Point (`0.10–3.30 mm`), Precision Horizontal Travel Gauge, Rapid Trigger (Press/Release RT, Continuous RT / Rampage), switch travel presets, Dead Zones (`0.00–0.50 mm`), Stability Mode, Auto-Calibration, Advanced Keys (`DKS`, `SOCD`, `RS`, `MT`, `TGL`, `END`, `MPT`), and V1/V2 Sensor Calibration + Live Travel Test. |
+| ⌨️ **Key Remapping & Macros** | **AK820:** Standard HID remap + 20-char sequence macro.<br>**AK820 MAX HE:** Base & Fn layers (`128` slots) with keyboard, mouse, media, combos (`CB`), and multi-macro stream editor (`0x15`/`0x25`) with byte-usage meter. |
+| 🎛️ **Hardware Options** | **AK820:** Win Lock, WASD swap, 125–1000 Hz.<br>**AK820 MAX HE:** 1000–8000 Hz polling, Win/Alt+Tab/Alt+F4 locks, sleep timeout, OS mode (Win/Mac/iOS/Android), NKRO, onboard slot switching (`0x90`), and factory/calibration reset. |
+| 💾 **Profiles & Diagnostics** | Portable `ak820-data/` storage, official AJAZZ backup JSON import/export (`keyboard_default.json` / `keyboard_game.json`), QC inspection card with barcode, **EN / RU** switcher, mechanical *thock* key sound, **Packet Capture & Hex Filter**, and GitHub issue report builder. |
 
 > All keyboard changes are written directly to onboard memory and persist across reboots and unplugging.
 
-## Requirements
+## Portable Windows App (`v0.3 BETA`)
 
-| | |
-|---|---|
-| Browser | Chrome or Edge 89+, or another Chromium browser. Firefox and Safari don't support WebHID. |
-| Connection | **AK820:** USB-C cable (wired mode).<br>**AK820 MAX ULTRA HE:** USB-C wired (`0x0C45:0x8033` and variants) or **2.4 GHz wireless dongle** (`0x0C45:0xFEFC`–`0xFEFE`, with live battery %, sleep/wake, and link status). |
-| Page origin | HTTPS or `http://localhost` (WebHID needs a secure context). |
-| Supported Keyboards | **AK820** EVision (`0x320F:0x505B`, `0x0C45:0x1007` verified) & Sonix AK820 Pro (`0x0C45:0x8009`, best-effort); **AK820 MAX ULTRA HE** HFD (`0x0C45:0x8033` wired & `0x0C45:0xFEFC` 2.4G dongle). |
+Download **`AK820-Driver.exe`** from [GitHub Releases](https://github.com/Briclyaz/AJAZZy/releases) and run it directly — no installer needed.
 
-## Quickstart
+1. Plug in your keyboard via **USB-C** or insert the **2.4 GHz wireless dongle** (`AK820 MAX ULTRA HE`).
+2. Close the official AJAZZ software if it is open so the HID interface isn't locked.
+3. Click **Connect Keyboard** (or test everything offline in **Explore in Demo**).
 
-1. Plug in the keyboard and set it to **wired** mode.
-2. Open the app and click **Connect keyboard**, then select the AK820 in the browser's device chooser.
-3. Choose an effect and color, then click **Apply to keyboard** (or press `Ctrl` + `Enter`).
+## Native Rust Development
 
-Nothing is sent until you click Apply. The status bar beside the button highlights pending changes.
+Requires Rust (`stable-x86_64-pc-windows-gnu` toolchain on Windows):
 
-## Development
+```powershell
+# Run workspace protocol & UI tests + build portable release/AK820-Driver.exe
+powershell -NoProfile -ExecutionPolicy Bypass -File native/build-portable.ps1
+```
 
-Requires Node.js 18 or newer.
+Or run workspace checks directly from `native/`:
+
+```powershell
+cargo test --workspace
+```
+
+### Legacy WebHID Frontend
+
+Requires Node.js 18 or newer:
 
 ```bash
 npm install
-npm run dev       # dev server at http://localhost:5180 (http://127.0.0.1:5180)
+npm run dev       # dev server at http://localhost:5180
 npm run build     # type-check + production build into dist/
-npm run preview   # serve the production build
-npm run lint      # type-check only
 npm run check     # protocol self-check against vendor captures
 ```
-
-`npm run check` uses Node's built-in TypeScript type stripping, so it needs Node 22.6+ (or 23+).
-
-### Portable EXE (Windows)
-
-Build a standalone single-file portable Windows executable (`release/AK820-WebDriver.exe`) with all `dist/` assets embedded:
-
-```powershell
-npm run build:exe
-```
-
-`AK820-WebDriver.exe` serves the embedded app over `http://127.0.0.1:5180/` (falling back to an ephemeral port if `5180` is busy) without administrator privileges and launches Chrome or Edge in `--app` mode with a dedicated profile in `%LOCALAPPDATA%\AK820-WebDriver\profile`.
 
 Release notes live in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Project structure
 
 ```
-├── index.html               Vite HTML entry
-├── public/                  Static assets (icons, OG preview, robots.txt, sitemap.xml)
-├── src/
-│   ├── main.tsx               React application entry point (wrapped in I18nProvider)
-│   ├── App.tsx                Root state orchestration, EVision & HFD apply pipelines
-│   ├── styles.css             Design tokens and component styling
-│   ├── he.css                 Hall-Effect configurator styling
-│   ├── components/            UI components (BoardRender, HePanel, CapturePanel, KeyRemapPanel,
-│   │                          KeyboardOptionsPanel, LightingPage, ProfilesPanel, SettingsPanel, Shell, etc.)
-│   └── lib/
-│       ├── protocol.ts        EVision/Sonix packet builders, checksums, and family routing
-│       ├── hfdProtocol.ts     HFD (AK820 MAX ULTRA HE) codec & official backup JSON import/export
-│       ├── device.ts          WebHIDController (composite interface & packet-size detection) & MockController
-│       ├── keymap.ts          AK820 75% column-major key matrix geometry
-│       ├── ak820maxLayout.ts  AK820 MAX HE 75% row-major matrix slots (82 keys)
-│       ├── i18n.ts            EN / RU translations and mode name localization
-│       ├── links.ts           Repository, issue tracker, and changelog URLs
-│       ├── store.ts           localStorage persistence (settings, EVision profiles, HE profiles)
-│       ├── report.ts          Plain-text diagnostics report formatter
-│       ├── hooks.ts           Device hooks, HFD transactions, and useHfdState
-│       └── types.ts           TypeScript domain interfaces
-├── scripts/
-│   ├── check-protocol.ts      EVision & HFD golden protocol verification suite
-│   ├── build-portable.ps1     Standalone Windows portable executable builder
-│   └── portable/Program.cs    Embedded static host & Chromium app launcher
-├── docs/
-│   ├── protocol.md            Reverse-engineered AK820 EVision protocol specification
-│   ├── ak820max-he-protocol.md  AJAZZ AK820 MAX ULTRA HE (HFD) WebHID protocol specification
-│   ├── legacy-protocol-notes.md Historical research notes on Sonix/Microdia
-│   └── RE-HANDOFF.md          Reverse-engineering analysis handoff
-└── vercel.json              Static deployment configuration and security headers
+├── native/
+│   ├── Cargo.toml                 Rust workspace (v0.3.0-beta)
+│   ├── build-portable.ps1         Tests + static GNU release build -> release/AK820-Driver.exe
+│   ├── vendor/windows-link/       Static import bridge for standalone Windows GNU builds
+│   └── crates/
+│       ├── ak820-proto/           EVision/Sonix & HFD codecs, key layouts, i18n, portable store
+│       ├── ak820-hid/             Direct Win32 HID enumeration, 2.4G/USB I/O, packet logger
+│       ├── ak820-audio/           Synthesized mechanical thock key sound player (winmm)
+│       └── ak820-app/             Native eframe/egui GUI, BoardRender, panels, system tray
+├── src/                           Legacy React/TypeScript WebHID frontend
+├── docs/                          Reverse-engineered EVision & HFD protocol specifications
+└── scripts/                       Legacy WebHID protocol checks & launcher scripts
 ```
 
 ## Protocol
 
-Every write is a 64-byte HID output report:
-
-- **Byte 0:** `0x04`.
-- **Bytes 1–2:** a 16-bit little-endian checksum over bytes 3–63.
-- **Byte 3:** the command.
-- **Byte 4:** the length.
-- **Bytes 5–6:** the offset.
-- **Byte 8 onwards:** the data.
-
-Writes are framed by begin (`01`) and end (`02`) packets. The commands are:
-
-| Command | Purpose |
-|---|---|
-| `06` | lighting / options block (29 bytes) |
-| `0B` | per-key colours |
-| `09` | keymap |
-| `15` | macro |
-| `05`, `07`, `1B`, `03` | reads |
-
-The full EVision spec is in [`docs/protocol.md`](docs/protocol.md).
-
-### AK820 MAX ULTRA HE (`HFD` / `default` protocol)
-
-- **USB-C Wired (`0x0C45:0x8033` & variants)** and **2.4 GHz Dongle (`0x0C45:0xFEFC`–`0xFEFE`, interface `0xFF80`, 32-byte unnumbered reports)**.
-- **8-byte Frame Header (`0xAA` outbound / `0x55` inbound):** `[0xAA, cmd, len, addrLo, addrHi, 0, lastFlag, 0]`, chunked at `packetSize - 8` (`24` bytes on 32B 2.4G reports, `56` bytes on 64B reports), without BEGIN/END packets or global packet checksums.
-- **Commands:** `0x10` DeviceInfo (FW, battery, `rtPrecision`, `frameVersion`), `0x11`/`0x21` GameMode (1000–8000 Hz, dead zones, stability, locks), `0x12`/`0x22` & `0x16`/`0x26` Base/Fn keymaps, `0x13`/`0x23` & `0x14`/`0x24` lighting + per-key RGB, `0x33`/`0x37`/`0x3B` live RGB + 2.4G battery, `0x15`/`0x25` macros, `0x17`/`0x27` Magnetic Axis RT, `0x18`/`0x28` DKS, `0x64`–`0x6A` / `0xFB` V1/V2 calibration & travel simulation, `0x90` profile switch, `0xFC`/`0xA6` 2.4G sleep/wake/disconnect events.
-
-The full HFD spec is in [`docs/ak820max-he-protocol.md`](docs/ak820max-he-protocol.md).
-
-## Limitations
-
-- **AK820 (EVision):** One macro slot; standard key remap targets only.
-- **AK820 MAX ULTRA HE:** Firmware OTA (`0x80`–`0x88`) is intentionally omitted for safety. Models with a TFT screen or dot-matrix LED panel (`0xFF67` bulk endpoint) are not targeted (AK820 MAX ULTRA HE has no TFT).
-- For legacy TFT clock/image upload on AK820 Pro/Max TFT models, see [Beattrey/ajazz-ak820-config](https://github.com/Beattrey/ajazz-ak820-config).
+- **AK820 (EVision / Sonix):** 64-byte HID output reports (`0x04` prefix, 16-bit LE checksum, `0x01`/`0x02` BEGIN/END framing). Full spec in [`docs/protocol.md`](docs/protocol.md).
+- **AK820 MAX ULTRA HE (`HFD`):** USB-C (`0x0C45:0x8033` & variants) and 2.4 GHz dongle (`0x0C45:0xFEFC`–`0xFEFE`, interface `0xFF80`). 8-byte header (`0xAA` outbound / `0x55` inbound) supporting live RGB/battery, 1000–8000 Hz, RT/DKS/SOCD, and V1/V2 calibration. Full spec in [`docs/ak820max-he-protocol.md`](docs/ak820max-he-protocol.md).
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| "This browser doesn't support WebHID" | Use Chrome or Edge. |
-| The device chooser is empty | Check the cable and wired mode, or try another port. On Linux you may need a udev rule that gives your user access to the hidraw device. |
-| `SecurityError` on connect | The page isn't a secure context. Use HTTPS or `localhost`. |
-| Your unit has a different VID/PID | Turn on *Show all HID devices* in Settings and pick it by hand. |
+| Device not detected on Connect | Ensure the keyboard switch matches USB-C or 2.4G mode, and close any official AJAZZ software locking the HID handle. |
+| Unusual VID/PID | Enable *Show all HID devices* in **Settings** and select the vendor interface manually. |
+| Want minimal animations | Enable *Reduce UI motion* in **Settings** (lighting stops at static/idle with `0%` CPU). |
 
 ## Credits
 
-Earlier reverse-engineering work that helped:
-
-- [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB): the `EVisionKeyboardController`
-- [gohv/EPOMAKER-Ajazz-AK820-Pro](https://github.com/gohv/EPOMAKER-Ajazz-AK820-Pro)
-- [TaxMachine/ajazz-keyboard-software-linux](https://github.com/TaxMachine/ajazz-keyboard-software-linux)
-- [fpb/ajazz-ak820-pro](https://github.com/fpb/ajazz-ak820-pro)
-- [Beattrey/ajazz-ak820-config](https://github.com/Beattrey/ajazz-ak820-config)
-- [aar-rafi/aks075-linux](https://github.com/aar-rafi/aks075-linux)
+- Original WebHID project: [jaeef/Ajazz-ak820-Webdriver](https://github.com/jaeef/Ajazz-ak820-Webdriver)
+- Earlier reverse-engineering references: [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB), [gohv/EPOMAKER-Ajazz-AK820-Pro](https://github.com/gohv/EPOMAKER-Ajazz-AK820-Pro), [TaxMachine/ajazz-keyboard-software-linux](https://github.com/TaxMachine/ajazz-keyboard-software-linux), [fpb/ajazz-ak820-pro](https://github.com/fpb/ajazz-ak820-pro), [Beattrey/ajazz-ak820-config](https://github.com/Beattrey/ajazz-ak820-config), [aar-rafi/aks075-linux](https://github.com/aar-rafi/aks075-linux).
 
 ## Author
 
-- Maintained & modified by **[Briclyaz](https://github.com/Briclyaz)**
+- Maintained & rewritten natively in Rust by **[Briclyaz](https://github.com/Briclyaz)**
 - Repository: [Briclyaz/AJAZZy](https://github.com/Briclyaz/AJAZZy)
 
 ## License

@@ -2,7 +2,7 @@
   "name": "ak820-web",
   "private": true,
   "license": "AGPL-3.0-only",
-  "version": "0.1.0",
+  "version": "0.3.0-beta",
   "type": "module",
   "description": "Browser-based WebHID driver for the Ajazz AK820 mechanical keyboard",
   "scripts": {
