@@ -1,11 +1,26 @@
 use ak820_proto::protocol::{hex_to_rgb, rgb_to_hex, DEFAULT_PALETTE};
 use eframe::egui::{
-    self, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Mesh, Pos2, Rect, Sense, Shape,
-    Stroke, StrokeKind, Vec2,
+    self, Color32, CornerRadius, CursorIcon, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke,
+    StrokeKind, Vec2,
 };
 
 use crate::icons::{draw_icon, Icon};
-use crate::theme::{panel_shadow, INK, INK_2, LINE, LINE_2, MUSTARD_2, SURFACE};
+use crate::theme::{
+    btn_primary_text, line_2, mono_bold_family, palette, panel_shadow, semibold_family,
+};
+
+fn default_palette_rgb() -> &'static Vec<[u8; 3]> {
+    static LIST: std::sync::OnceLock<Vec<[u8; 3]>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        DEFAULT_PALETTE
+            .iter()
+            .map(|hex| {
+                let (r, g, b) = hex_to_rgb(hex);
+                [r, g, b]
+            })
+            .collect()
+    })
+}
 
 #[inline]
 fn snap_pos(pos: Pos2, ppp: f32) -> Pos2 {
@@ -39,26 +54,27 @@ pub fn color_picker(
         }
 
         {
+            let p = palette();
             let painter = ui.painter();
             let stroke_col = if is_open {
-                INK
+                p.ink
             } else if resp.hovered() {
-                INK_2
+                p.ink_2
             } else {
-                LINE_2
+                p.line_2
             };
             if is_open {
                 painter.rect_stroke(
                     rect.expand(1.5),
                     CornerRadius::same(11),
-                    Stroke::new(3.0_f32, MUSTARD_2),
+                    Stroke::new(3.0_f32, p.mustard_2),
                     StrokeKind::Outside,
                 );
             }
             painter.rect(
                 rect,
                 CornerRadius::same(10),
-                SURFACE,
+                p.surface,
                 Stroke::new(1.0_f32, stroke_col),
                 StrokeKind::Inside,
             );
@@ -73,8 +89,8 @@ pub fn color_picker(
             );
             let ppp = ui.ctx().pixels_per_point();
             let clipped = painter.with_clip_rect(rect.shrink(1.0));
-            let hex_font = FontId::new(13.0, FontFamily::Name("mono_bold".into()));
-            let hex_galley = clipped.layout_no_wrap(current_hex.clone(), hex_font, INK);
+            let hex_font = FontId::new(13.0, mono_bold_family());
+            let hex_galley = clipped.layout_no_wrap(current_hex, hex_font, p.ink);
             let hex_pos = snap_pos(
                 egui::pos2(
                     swatch_rect.right() + 10.0,
@@ -82,7 +98,7 @@ pub fn color_picker(
                 ),
                 ppp,
             );
-            clipped.galley(hex_pos, hex_galley.clone(), INK);
+            clipped.galley(hex_pos, hex_galley.clone(), p.ink);
 
             let avail_for_rgb = (rect.right() - 10.0) - (hex_pos.x + hex_galley.size().x + 8.0);
             if avail_for_rgb > 16.0 {
@@ -90,7 +106,7 @@ pub fn color_picker(
                 let rgb_g = clipped.layout_no_wrap(
                     rgb_full,
                     FontId::proportional(12.5),
-                    INK_2,
+                    p.ink_2,
                 );
                 if rgb_g.size().x <= avail_for_rgb {
                     let rgb_pos = snap_pos(
@@ -100,13 +116,13 @@ pub fn color_picker(
                         ),
                         ppp,
                     );
-                    clipped.galley(rgb_pos, rgb_g, INK_2);
+                    clipped.galley(rgb_pos, rgb_g, p.ink_2);
                 } else {
                     let rgb_compact = format!("{}, {}, {}", rgb[0], rgb[1], rgb[2]);
                     let compact_g = clipped.layout_no_wrap(
                         rgb_compact,
                         FontId::proportional(12.0),
-                        INK_2,
+                        p.ink_2,
                     );
                     if compact_g.size().x <= avail_for_rgb {
                         let rgb_pos = snap_pos(
@@ -116,27 +132,23 @@ pub fn color_picker(
                             ),
                             ppp,
                         );
-                        clipped.galley(rgb_pos, compact_g, INK_2);
+                        clipped.galley(rgb_pos, compact_g, p.ink_2);
                     }
                 }
             }
         }
 
-        let palette_list: Vec<[u8; 3]> = if let Some(p) = presets {
-            p.iter().map(|&(r, g, b)| [r, g, b]).collect()
+        let fallback_palette;
+        let palette_slice: &[[u8; 3]] = if let Some(p) = presets {
+            fallback_palette = p.iter().map(|&(r, g, b)| [r, g, b]).collect::<Vec<_>>();
+            &fallback_palette
         } else {
-            DEFAULT_PALETTE
-                .iter()
-                .map(|hex| {
-                    let (r, g, b) = hex_to_rgb(hex);
-                    [r, g, b]
-                })
-                .collect()
+            default_palette_rgb().as_slice()
         };
 
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(6.0);
-            for (idx, p) in palette_list.into_iter().enumerate() {
+            for (idx, &p) in palette_slice.iter().enumerate() {
                 let is_curr = p == *rgb;
                 let (dot_rect, dot_resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
                 if dot_resp.hovered() {
@@ -150,9 +162,10 @@ pub fn color_picker(
                 let p_col = Color32::from_rgb(p[0], p[1], p[2]);
                 let c = dot_rect.center();
                 let radius = 10.2 + hov * 1.4;
+                let pal = palette();
                 if is_curr {
-                    ui.painter().circle_filled(c, radius + 3.2, SURFACE);
-                    ui.painter().circle_stroke(c, radius + 3.2, Stroke::new(2.0_f32, INK));
+                    ui.painter().circle_filled(c, radius + 3.2, pal.surface);
+                    ui.painter().circle_stroke(c, radius + 3.2, Stroke::new(2.0_f32, pal.ink));
                 }
                 ui.painter().circle_filled(c, radius, p_col);
                 ui.painter().circle_stroke(
@@ -162,15 +175,12 @@ pub fn color_picker(
                 );
                 if is_curr {
                     let lum = 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32;
-                    let chk_col = if lum > 205.0 { INK } else { Color32::WHITE };
+                    let chk_col = if lum > 205.0 { btn_primary_text() } else { Color32::WHITE };
                     let chk_r = Rect::from_center_size(c, Vec2::splat(13.0));
                     draw_icon(ui.painter(), chk_r, Icon::Check, chk_col);
                 }
             }
         });
-
-        let open_t = ui.ctx().animate_bool_with_time(id.with("pop_a"), is_open, 0.16);
-        let _ = open_t;
 
         egui::popup_below_widget(
             ui,
@@ -178,9 +188,10 @@ pub fn color_picker(
             &resp,
             egui::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
+                let pal = palette();
                 egui::Frame::NONE
-                    .fill(SURFACE)
-                    .stroke(Stroke::new(1.0_f32, LINE))
+                    .fill(pal.surface)
+                    .stroke(Stroke::new(1.0_f32, pal.line))
                     .corner_radius(CornerRadius::same(12))
                     .shadow(panel_shadow())
                     .inner_margin(12)
@@ -258,14 +269,15 @@ pub fn color_picker(
 
                         let hex_w = (pop_w * 0.34).clamp(76.0, 96.0);
                         let chan_w = ((pop_w - hex_w - 15.0) / 3.0).max(36.0);
-                        let lbl_font = FontId::new(12.0, FontFamily::Name("semibold".into()));
+                        let lbl_font = FontId::new(12.0, semibold_family());
 
+                        let ink2 = palette().ink_2;
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 5.0;
                             ui.add_sized(
                                 [hex_w, 16.0],
                                 egui::Label::new(
-                                    egui::RichText::new("HEX").font(lbl_font.clone()).color(INK_2),
+                                    egui::RichText::new("HEX").font(lbl_font.clone()).color(ink2),
                                 ),
                             );
                             for ch_lbl in ["R", "G", "B"] {
@@ -274,7 +286,7 @@ pub fn color_picker(
                                     egui::Label::new(
                                         egui::RichText::new(ch_lbl)
                                             .font(lbl_font.clone())
-                                            .color(INK_2),
+                                            .color(ink2),
                                     ),
                                 );
                             }
@@ -351,7 +363,7 @@ fn draw_sv_quad(painter: &egui::Painter, rect: Rect, hue_deg: f32) {
     painter.rect_stroke(
         rect,
         CornerRadius::same(8),
-        Stroke::new(1.0_f32, LINE_2),
+        Stroke::new(1.0_f32, line_2()),
         StrokeKind::Inside,
     );
 }
@@ -383,7 +395,7 @@ fn draw_hue_bar(painter: &egui::Painter, rect: Rect) {
     painter.rect_stroke(
         rect,
         CornerRadius::same(6),
-        Stroke::new(1.0_f32, LINE_2),
+        Stroke::new(1.0_f32, line_2()),
         StrokeKind::Inside,
     );
 }
@@ -439,6 +451,7 @@ pub fn hsv_to_rgb(h_deg: f32, s: f32, v: f32) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui::FontFamily;
 
     #[test]
     fn color_picker_renders_cleanly_at_narrow_and_wide_widths() {

@@ -209,11 +209,14 @@ pub fn draw_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(0.50, 0.68, 0.50, 0.88);
         }
         Icon::Unplug => {
-            line(0.18, 0.82, 0.40, 0.60);
-            line(0.60, 0.40, 0.82, 0.18);
-            poly(&[(0.34, 0.46), (0.54, 0.66)], false);
-            poly(&[(0.46, 0.34), (0.66, 0.54)], false);
-            line(0.28, 0.22, 0.78, 0.72);
+            // Clean horizontal disconnected plug halves with clear gap in center
+            line(0.12, 0.50, 0.24, 0.50);
+            poly(&[(0.24, 0.32), (0.40, 0.32), (0.40, 0.68), (0.24, 0.68)], true);
+            line(0.40, 0.40, 0.48, 0.40);
+            line(0.40, 0.60, 0.48, 0.60);
+
+            poly(&[(0.60, 0.32), (0.76, 0.32), (0.76, 0.68), (0.60, 0.68)], true);
+            line(0.76, 0.50, 0.88, 0.50);
         }
         Icon::Radio => {
             p.circle_filled(pt(0.5, 0.55), side * 0.06, color);

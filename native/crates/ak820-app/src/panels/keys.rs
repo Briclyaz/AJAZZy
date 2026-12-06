@@ -1,10 +1,8 @@
-use std::collections::HashMap;
-
 use ak820_hid::service::HidCommand;
 use ak820_proto::ak820max_layout::{get_max_key_by_slot, AK820MAX_KEY_LAYOUT};
 use ak820_proto::hfd_protocol::{
-    calculate_hfd_macro_usage_bytes, decode_lock_mask, encode_lock_mask, hfd_report_rate_to_hz,
-    hfd_reset_subcmd, hz_to_hfd_report_rate, LockMask, HFD_MAX_MACROS, HFD_STANDARD_REPORT_RATES,
+    calculate_hfd_macro_usage_bytes, hfd_report_rate_to_hz, hfd_reset_subcmd,
+    hz_to_hfd_report_rate, HFD_MAX_MACROS, HFD_STANDARD_REPORT_RATES,
 };
 use ak820_proto::i18n::Lang;
 use ak820_proto::protocol::{
@@ -14,15 +12,14 @@ use ak820_proto::protocol::{
 use ak820_proto::types::{HfdKeyBinding, HfdKeyPageType, HfdMacro, HfdMacroAction};
 use eframe::egui::{self, CornerRadius, Stroke};
 
-use crate::app_state::AppState;
+use crate::app_state::{AppState, BoardOverlayScratch};
 use crate::board_render::{key_id_for_domain, show_board, BoardRenderState};
 use crate::icons::{ui_icon, Icon};
 use crate::panels::hid_keys::{hid_key_combo, hid_usage_name, CONSUMER_KEYS, MOUSE_BUTTONS};
 use crate::panels::{card_heading, field_label, muted_note, section_heading, text_mono, text_semibold};
 use crate::theme::{
-    btn, card_frame, labeled_toggle, pill_badge_icon, segmented_item, sliding_segmented,
-    subtle_card_frame, two_columns, BtnKind, DANGER_BG, DANGER_BORDER, INK, INK_2, MUSTARD,
-    MUSTARD_2, MUSTARD_INK, OK, OK_BG, OK_BORDER, SURFACE_MUTED,
+    btn, card_frame, labeled_toggle, palette, pill_badge_icon, segmented_item, sliding_segmented,
+    subtle_card_frame, two_columns, BtnKind,
 };
 
 pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
@@ -100,70 +97,86 @@ fn binding_badge(b: &HfdKeyBinding) -> Option<String> {
 
 fn show_hfd_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     let fn_layer = app.keys_layer_fn;
-    let map = if fn_layer {
-        &app.he_profile.fn_keymap
-    } else {
-        &app.he_profile.keymap
-    };
-
-    let mut badges: HashMap<u8, String> = HashMap::new();
-    let mut subs: HashMap<u8, String> = HashMap::new();
-    for k in AK820MAX_KEY_LAYOUT {
-        let slot = k.value;
-        if let Some(b) = map.get(&slot) {
-            if b.page != HfdKeyPageType::Default {
-                if let Some(bg) = binding_badge(b) {
-                    let short: String = bg.chars().take(7).collect();
-                    subs.insert(slot, short);
-                }
-                if b.page.is_advanced() {
-                    badges.insert(slot, b.page.as_str().to_owned());
+    let mut scratch = std::mem::take(&mut app.board_scratch);
+    let mut active_subs = [false; 256];
+    let mut active_badges = [false; 256];
+    {
+        let map = if fn_layer {
+            &app.he_profile.fn_keymap
+        } else {
+            &app.he_profile.keymap
+        };
+        for k in AK820MAX_KEY_LAYOUT {
+            let slot = k.value;
+            if let Some(b) = map.get(&slot) {
+                if b.page != HfdKeyPageType::Default {
+                    if let Some(bg) = binding_badge(b) {
+                        let s = scratch
+                            .sub_labels
+                            .entry(slot)
+                            .or_insert_with(|| String::with_capacity(8));
+                        s.clear();
+                        for ch in bg.chars().take(7) {
+                            s.push(ch);
+                        }
+                        active_subs[slot as usize] = true;
+                    }
+                    if b.page.is_advanced() {
+                        BoardOverlayScratch::set_str(&mut scratch.badges, slot, b.page.as_str());
+                        active_badges[slot as usize] = true;
+                    }
                 }
             }
         }
     }
+    scratch.sub_labels.retain(|&k, _| active_subs[k as usize]);
+    scratch.badges.retain(|&k, _| active_badges[k as usize]);
 
     crate::show_stage_topbar(ui, app, ru);
     ui.add_space(4.0);
 
     let per_key = app.hfd_per_key_map();
     let sim = app.build_lighting_sim();
-    let state = BoardRenderState {
-        model: app.visual_model(),
-        id_domain: app.id_domain(),
-        dim: false,
-        interactive: true,
-        allow_marquee: false,
-        reduce_motion: app.reduce_motion,
-        selected_id: app.keys_selected_slot,
-        marked_ids: &[],
-        per_key_colors: per_key.as_ref(),
-        sub_labels: Some(&subs),
-        badges: Some(&badges),
-        calibrated_ids: None,
-        live_travels: None,
-        max_travel_mm: 4.0,
-        lighting_sim: Some(sim),
-        pressed_hid_usages: &app.pressed_hid_usages,
-        capslock_on: false,
-        winlock_on: (app.he_profile.game_mode.game_mode & 0x01) != 0,
-        wireless_24g: app.is_24g(),
+    let clicked = {
+        let state = BoardRenderState {
+            model: app.visual_model(),
+            id_domain: app.id_domain(),
+            dim: false,
+            interactive: true,
+            allow_marquee: false,
+            reduce_motion: app.reduce_motion,
+            selected_id: app.keys_selected_slot,
+            marked_ids: &[],
+            per_key_colors: per_key,
+            sub_labels: Some(&scratch.sub_labels),
+            badges: Some(&scratch.badges),
+            calibrated_ids: None,
+            live_travels: None,
+            max_travel_mm: 4.0,
+            lighting_sim: Some(sim),
+            pressed_hid_usages: &app.pressed_hid_usages,
+            capslock_on: false,
+            winlock_on: (app.he_profile.game_mode.game_mode & 0x01) != 0,
+            wireless_24g: app.is_24g(),
+        };
+        ui.vertical_centered(|ui| show_board(ui, "hfd_keys_board", &state).clicked_key)
+            .inner
     };
-    ui.vertical_centered(|ui| {
-        if let Some((slot, _)) = show_board(ui, "hfd_keys_board", &state).clicked_key {
-            app.keys_selected_slot = Some(slot);
-        }
-    });
-    ui.add_space(6.0);
+    app.board_scratch = scratch;
+    if let Some((slot, _)) = clicked {
+        app.keys_selected_slot = Some(slot);
+    }
+    ui.add_space(16.0);
     ui.horizontal_wrapped(|ui| {
-        ui_icon(ui, Icon::Layers, 15.0, INK_2);
+        let p = palette();
+        ui_icon(ui, Icon::Layers, 15.0, p.ink_2);
         let cur_layer = if app.keys_layer_fn { 1 } else { 0 };
         let layer_lbls = if ru { ["Основной слой", "Fn-слой"] } else { ["Base Layer", "Fn Layer"] };
         if let Some(next) = sliding_segmented(ui, "hfd_layer_seg", cur_layer, &layer_lbls, true, false, app.reduce_motion) {
             app.keys_layer_fn = next == 1;
         }
         if app.keys_layer_fn {
-            pill_badge_icon(ui, Some(Icon::Zap), "FN LAYER", MUSTARD_2, MUSTARD_INK, MUSTARD);
+            pill_badge_icon(ui, Some(Icon::Zap), "FN LAYER", p.mustard_2, p.mustard_ink, p.mustard);
         }
     });
 
@@ -174,7 +187,7 @@ fn show_hfd_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
             let slot = app.keys_selected_slot.unwrap_or(34);
             let slot_name = get_max_key_by_slot(slot).map(|k| k.label).unwrap_or("Key");
             ui.horizontal_wrapped(|ui| {
-                ui_icon(ui, Icon::Keyboard, 16.0, MUSTARD_INK);
+                ui_icon(ui, Icon::Keyboard, 16.0, palette().mustard_ink);
                 card_heading(
                     ui,
                     &format!(
@@ -432,21 +445,22 @@ fn show_hfd_macros(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     let used_bytes = calculate_hfd_macro_usage_bytes(&app.he_profile.macros);
     let max_bytes = (app.hfd_device_info.macro_space_size as usize).max(1) * 512;
 
+    let p = palette();
     ui.horizontal(|ui| {
-        ui_icon(ui, Icon::Zap, 15.0, MUSTARD_INK);
+        ui_icon(ui, Icon::Zap, 15.0, p.mustard_ink);
         section_heading(ui, if ru { "Макросы" } else { "Macros" });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(text_mono(format!("{used_bytes} / {max_bytes} B"), 12.5).color(INK_2));
+            ui.label(text_mono(format!("{used_bytes} / {max_bytes} B"), 12.5).color(p.ink_2));
         });
     });
 
     // Byte meter bar (`.meter--sm`)
     let frac = (used_bytes as f32 / max_bytes as f32).clamp(0.0, 1.0);
     let meter_r = ui.allocate_exact_size(egui::vec2(ui.available_width(), 5.0), egui::Sense::hover()).0;
-    ui.painter().rect_filled(meter_r, CornerRadius::same(3), SURFACE_MUTED);
+    ui.painter().rect_filled(meter_r, CornerRadius::same(3), p.surface_muted);
     if frac > 0.01 {
         let fill_r = egui::Rect::from_min_size(meter_r.min, egui::vec2(meter_r.width() * frac, 5.0));
-        ui.painter().rect_filled(fill_r, CornerRadius::same(3), MUSTARD);
+        ui.painter().rect_filled(fill_r, CornerRadius::same(3), p.mustard);
     }
     ui.add_space(4.0);
 
@@ -514,11 +528,12 @@ fn show_hfd_macros(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                     let mut remove_idx = None;
                     for (a_idx, act) in m.actions.iter_mut().enumerate() {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(text_mono(format!("#{}", a_idx + 1), 12.0).color(INK_2));
+                            let p = palette();
+                            ui.label(text_mono(format!("#{}", a_idx + 1), 12.0).color(p.ink_2));
                             hid_key_combo(ui, ("mac_k", a_idx), &mut act.key_code);
                             let mut down = act.is_press;
                             if ui
-                                .button(text_semibold(if down { "↓ Down" } else { "↑ Up" }, 12.5).color(INK))
+                                .button(text_semibold(if down { "↓ Down" } else { "↑ Up" }, 12.5).color(p.ink))
                                 .clicked()
                             {
                                 down = !down;
@@ -573,8 +588,9 @@ fn show_hfd_macros(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
 }
 
 fn show_hfd_hardware_options(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
+    let p = palette();
     ui.horizontal(|ui| {
-        ui_icon(ui, Icon::Settings, 16.0, MUSTARD_INK);
+        ui_icon(ui, Icon::Settings, 16.0, p.mustard_ink);
         card_heading(ui, if ru { "Параметры устройства" } else { "Hardware Options" });
     });
     ui.add_space(8.0);
@@ -588,7 +604,7 @@ fn show_hfd_hardware_options(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     field_label(ui, if ru { "Частота опроса" } else { "Polling Rate" });
     let cur_idx = HFD_STANDARD_REPORT_RATES.iter().position(|&h| h == cur_hz).unwrap_or(0);
     if is_wireless {
-        pill_badge_icon(ui, Some(Icon::Radio), "1000 Hz (2.4G Limit)", SURFACE_MUTED, INK_2, MUSTARD_2);
+        pill_badge_icon(ui, Some(Icon::Radio), "1000 Hz (2.4G Limit)", p.surface_muted, p.ink_2, p.mustard_2);
     } else if let Some(next) = sliding_segmented(
         ui,
         "hfd_poll_seg",
@@ -603,38 +619,6 @@ fn show_hfd_hardware_options(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     }
 
     ui.add_space(8.0);
-    let mut locks: LockMask = decode_lock_mask(gm.game_mode);
-    subtle_card_frame().show(ui, |ui| {
-        if labeled_toggle(
-            ui,
-            &mut locks.is_disable_win_key,
-            if ru { "Блокировка Win (Game Mode)" } else { "Win Key Lock" },
-        ) {
-            changed = true;
-        }
-        if labeled_toggle(
-            ui,
-            &mut locks.is_disable_alt_tab,
-            if ru { "Блокировать Alt + Tab" } else { "Disable Alt + Tab" },
-        ) {
-            changed = true;
-        }
-        if labeled_toggle(
-            ui,
-            &mut locks.is_disable_alt_f4,
-            if ru { "Блокировать Alt + F4" } else { "Disable Alt + F4" },
-        ) {
-            changed = true;
-        }
-        let mut nkro = gm.nkro_switch != 0;
-        if labeled_toggle(ui, &mut nkro, "N-Key Rollover (NKRO)") {
-            gm.nkro_switch = if nkro { 1 } else { 0 };
-            changed = true;
-        }
-    });
-    gm.game_mode = (gm.game_mode & !0x07) | encode_lock_mask(locks);
-
-    ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         field_label(ui, if ru { "Раскладка ОС:" } else { "OS Mode:" });
         if let Some(next) = sliding_segmented(
@@ -713,10 +697,11 @@ fn show_hfd_hardware_options(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     });
 
     if let Some(sub) = app.factory_confirm {
+        let p = palette();
         ui.add_space(6.0);
         egui::Frame::NONE
-            .fill(DANGER_BG)
-            .stroke(Stroke::new(1.0_f32, DANGER_BORDER))
+            .fill(p.danger_bg)
+            .stroke(Stroke::new(1.0_f32, p.danger_border))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(10)
             .show(ui, |ui| {
@@ -730,7 +715,7 @@ fn show_hfd_hardware_options(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                             },
                             13.0,
                         )
-                        .color(INK),
+                        .color(p.ink),
                     )
                     .wrap(),
                 );
@@ -752,63 +737,77 @@ fn show_hfd_hardware_options(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     }
 }
 
+fn cached_default_keymap() -> &'static Vec<[u8; 3]> {
+    static DEF: std::sync::OnceLock<Vec<[u8; 3]>> = std::sync::OnceLock::new();
+    DEF.get_or_init(default_keymap)
+}
+
 fn show_legacy_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
-    let mut subs = HashMap::new();
-    let mut badges = HashMap::new();
-    let def_km = default_keymap();
+    let mut scratch = std::mem::take(&mut app.board_scratch);
+    let mut active_subs = [false; 256];
+    let mut active_badges = [false; 256];
+    let def_km = cached_default_keymap();
     for k in AK820MAX_KEY_LAYOUT {
         let kid = key_id_for_domain(k, app.id_domain());
         let idx = kid as usize;
         if let (Some(&cur), Some(&def)) = (app.ev_keymap.get(idx), def_km.get(idx)) {
             if cur != def {
                 if cur == MACRO_KEY {
-                    badges.insert(kid, "M".to_owned());
+                    BoardOverlayScratch::set_str(&mut scratch.badges, kid, "M");
+                    active_badges[idx] = true;
                 } else {
-                    subs.insert(kid, hid_usage_name(cur[0]));
+                    BoardOverlayScratch::set_str(&mut scratch.sub_labels, kid, &hid_usage_name(cur[0]));
+                    active_subs[idx] = true;
                 }
             }
         }
     }
+    scratch.sub_labels.retain(|&k, _| active_subs[k as usize]);
+    scratch.badges.retain(|&k, _| active_badges[k as usize]);
 
     crate::show_stage_topbar(ui, app, ru);
     ui.add_space(4.0);
 
     let sim = app.build_lighting_sim();
     let pk = app.ev_per_key_map();
-    let state = BoardRenderState {
-        model: app.visual_model(),
-        id_domain: app.id_domain(),
-        dim: false,
-        interactive: true,
-        allow_marquee: false,
-        reduce_motion: app.reduce_motion,
-        selected_id: app.ev_selected_key,
-        marked_ids: &[],
-        per_key_colors: pk.as_ref(),
-        sub_labels: Some(&subs),
-        badges: Some(&badges),
-        calibrated_ids: None,
-        live_travels: None,
-        max_travel_mm: 4.0,
-        lighting_sim: Some(sim),
-        pressed_hid_usages: &app.pressed_hid_usages,
-        capslock_on: false,
-        winlock_on: app.ev_options.win_lock,
-        wireless_24g: false,
+    let clicked = {
+        let state = BoardRenderState {
+            model: app.visual_model(),
+            id_domain: app.id_domain(),
+            dim: false,
+            interactive: true,
+            allow_marquee: false,
+            reduce_motion: app.reduce_motion,
+            selected_id: app.ev_selected_key,
+            marked_ids: &[],
+            per_key_colors: pk,
+            sub_labels: Some(&scratch.sub_labels),
+            badges: Some(&scratch.badges),
+            calibrated_ids: None,
+            live_travels: None,
+            max_travel_mm: 4.0,
+            lighting_sim: Some(sim),
+            pressed_hid_usages: &app.pressed_hid_usages,
+            capslock_on: false,
+            winlock_on: app.ev_options.win_lock,
+            wireless_24g: false,
+        };
+        ui.vertical_centered(|ui| show_board(ui, "ev_keys_board", &state).clicked_key)
+            .inner
     };
-    ui.vertical_centered(|ui| {
-        if let Some((kid, _)) = show_board(ui, "ev_keys_board", &state).clicked_key {
-            app.ev_selected_key = Some(kid);
-        }
-    });
-    ui.add_space(6.0);
+    app.board_scratch = scratch;
+    if let Some((kid, _)) = clicked {
+        app.ev_selected_key = Some(kid);
+    }
+    ui.add_space(16.0);
     ui.horizontal_wrapped(|ui| {
-        ui_icon(ui, Icon::Keyboard, 16.0, MUSTARD_INK);
+        let p = palette();
+        ui_icon(ui, Icon::Keyboard, 16.0, p.mustard_ink);
         card_heading(ui, if ru { "Клавиши и макросы (AK820)" } else { "Keys & Macros (AK820)" });
         if app.ev_keymap != app.ev_saved_keymap {
-            pill_badge_icon(ui, Some(Icon::CircleAlert), if ru { "Изменено" } else { "Modified" }, MUSTARD_2, MUSTARD_INK, MUSTARD);
+            pill_badge_icon(ui, Some(Icon::CircleAlert), if ru { "Изменено" } else { "Modified" }, p.mustard_2, p.mustard_ink, p.mustard);
         } else {
-            pill_badge_icon(ui, Some(Icon::CircleCheck), if ru { "Синхронизировано" } else { "Synced" }, OK_BG, OK, OK_BORDER);
+            pill_badge_icon(ui, Some(Icon::CircleCheck), if ru { "Синхронизировано" } else { "Synced" }, p.ok_bg, p.ok, p.ok_border);
         }
         if btn(ui, Some(Icon::Download), if ru { "Считать с клавиатуры" } else { "Read Keymap" }, BtnKind::Outline, 32.0).clicked() && app.connected {
             app.busy = Some("keymap".to_owned());
@@ -837,7 +836,7 @@ fn show_legacy_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                         app.ev_keymap[slot] = MACRO_KEY;
                     }
                     if btn(ui, Some(Icon::RotateCw), if ru { "Сброс" } else { "Default" }, BtnKind::Outline, 30.0).clicked() {
-                        if let Some(&d) = default_keymap().get(slot) {
+                        if let Some(&d) = cached_default_keymap().get(slot) {
                             app.ev_keymap[slot] = d;
                         }
                     }

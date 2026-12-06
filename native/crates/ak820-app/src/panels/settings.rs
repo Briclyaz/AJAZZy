@@ -14,9 +14,8 @@ use crate::board_render::BoardVisualModel;
 use crate::icons::{draw_mini_keyboard, ui_icon, Icon};
 use crate::panels::{card_heading, field_label, muted_note, section_heading, text_bold, text_mono, text_semibold};
 use crate::theme::{
-    btn, card_frame, icon_square_button, labeled_toggle, pill_badge_icon, sliding_segmented,
-    subtle_card_frame, two_columns, BtnKind, INK, INK_2, MUSTARD, MUSTARD_INK, OK,
-    SURFACE_MUTED,
+    apply_theme_style, btn, btn_enabled, card_frame, icon_square_button, labeled_toggle, palette,
+    pill_badge_icon, sliding_segmented, two_columns, BtnKind,
 };
 
 use crate::APP_VERSION;
@@ -73,19 +72,23 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
 
         ui.add_space(12.0);
         card_frame().show(ui, |ui| {
+            let card_inner = (ui.available_width() - 2.0).max(160.0);
+            ui.set_width(card_inner);
+            ui.set_max_width(card_inner);
             card_heading(ui, if ru { "Портативное хранилище" } else { "Portable Storage" });
             ui.add_space(6.0);
             ui.add(
                 egui::Label::new(
                     text_mono(
                         format!(
-                            "{} ({})",
+                            "Config: {}\nData: {} ({})",
+                            app.store.config_file().display(),
                             app.store.root_dir().display(),
                             if app.store.is_portable_dir() { "Portable" } else { "AppData" }
                         ),
-                        12.5,
+                        12.0,
                     )
-                    .color(INK_2),
+                    .color(palette().ink_2),
                 )
                 .wrap(),
             );
@@ -103,8 +106,12 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
     }, |ui, app| {
         // Right: Driver Settings & Diagnostics
         card_frame().show(ui, |ui| {
+            let card_inner = (ui.available_width() - 2.0).max(160.0);
+            ui.set_width(card_inner);
+            ui.set_max_width(card_inner);
+            let p = palette();
             ui.horizontal(|ui| {
-                ui_icon(ui, Icon::Settings, 16.0, INK);
+                ui_icon(ui, Icon::Settings, 16.0, p.ink);
                 card_heading(ui, if ru { "Параметры драйвера" } else { "Driver Settings" });
             });
             ui.add_space(8.0);
@@ -113,7 +120,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
                 ui.label(
                     egui::RichText::new(if ru { "Язык / Language:" } else { "Language / Язык:" })
                         .size(13.5)
-                        .color(INK),
+                        .color(p.ink),
                 );
                 let lang_idx = if app.lang == Lang::En { 0 } else { 1 };
                 if let Some(next) = sliding_segmented(ui, "set_lang", lang_idx, &["English", "Русский"], true, false, app.reduce_motion) {
@@ -122,21 +129,47 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
                 }
             });
 
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(if ru { "Тема:" } else { "Theme:" })
+                        .size(13.5)
+                        .color(p.ink),
+                );
+                let theme_idx = usize::from(app.dark_mode);
+                let labels = if ru {
+                    ["Светлая", "Тёмная"]
+                } else {
+                    ["Light", "Dark"]
+                };
+                if let Some(next) = sliding_segmented(ui, "set_theme", theme_idx, &labels, true, false, app.reduce_motion) {
+                    let want_dark = next == 1;
+                    if want_dark != app.dark_mode {
+                        app.dark_mode = want_dark;
+                        apply_theme_style(ui.ctx(), want_dark);
+                        app.save_prefs();
+                    }
+                }
+            });
+
+            let mut settings_dirty = false;
             ui.separator();
-            labeled_toggle(
+            if labeled_toggle(
                 ui,
                 &mut app.hide_to_tray_on_close,
                 if ru { "Сворачивать в трей при закрытии [X]" } else { "Minimize to Tray on Close" },
-            );
+            ) {
+                settings_dirty = true;
+            }
 
             ui.separator();
-            labeled_toggle(
+            if labeled_toggle(
                 ui,
                 &mut app.reduce_motion,
                 if ru { "Уменьшить анимации (Reduce motion)" } else { "Reduce UI motion & transitions" },
-            );
-
-            let mut settings_dirty = false;
+            ) {
+                settings_dirty = true;
+            }
             ui.separator();
             if labeled_toggle(
                 ui,
@@ -152,6 +185,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
                 &mut app.settings.enable_capture,
                 if ru { "Включить лог HID-пакетов" } else { "Enable Packet Capture" },
             ) {
+                app.sync_logger_capacity();
                 settings_dirty = true;
             }
 
@@ -222,7 +256,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
             }
 
             if settings_dirty {
-                app.store.save_settings(&app.settings);
+                app.save_prefs();
             }
 
             ui.add_space(12.0);
@@ -231,14 +265,15 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
             section_heading(ui, if ru { "Отчёт и поддержка" } else { "Diagnostics & Support" });
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                if !app.is_hfd() && app.connected && btn(ui, Some(Icon::RotateCw), if ru { "Считать регистры" } else { "Read Registers" }, BtnKind::Outline, 34.0).clicked() {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 8.0);
+                if !app.is_hfd() && app.connected && btn(ui, Some(Icon::RotateCw), if ru { "Считать регистры" } else { "Read Registers" }, BtnKind::Outline, 32.0).clicked() {
                     app.busy = Some("diag".to_owned());
                     app.hid.send(HidCommand::ReadDiagnostics {
                         family: app.family,
                         report_id_mode: app.settings.report_id_mode,
                     });
                 }
-                if btn(ui, Some(Icon::CircleCheck), if ru { "Скопировать отчёт" } else { "Copy Report" }, BtnKind::Primary, 34.0).clicked() {
+                if btn(ui, Some(Icon::CircleCheck), if ru { "Скопировать отчёт" } else { "Copy Report" }, BtnKind::Primary, 32.0).clicked() {
                     let entries = app.hid.logger.snapshot();
                     let reads = build_current_reads(app);
                     let rep = build_report(
@@ -252,7 +287,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
                     app.last_report = Some(rep);
                     app.notify(if ru { "Диагностический отчёт скопирован" } else { "Diagnostic report copied" }, false);
                 }
-                if btn(ui, Some(Icon::Github), "GitHub Issue", BtnKind::Outline, 34.0).clicked() {
+                if btn(ui, Some(Icon::Github), "GitHub Issue", BtnKind::Outline, 32.0).clicked() {
                     let entries = app.hid.logger.snapshot();
                     let reads = build_current_reads(app);
                     let rep = build_report(
@@ -272,19 +307,22 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
                         | UpdateUiStatus::Downloading(_)
                         | UpdateUiStatus::ReadyToRestart(_)
                 );
-                ui.add_enabled_ui(!busy_upd, |ui| {
-                    if btn(
-                        ui,
-                        Some(Icon::Download),
-                        if ru { "Проверить обновления" } else { "Check for Updates" },
-                        BtnKind::Outline,
-                        34.0,
-                    )
-                    .clicked()
-                    {
-                        app.start_update_check(ui.ctx(), true);
-                    }
+                let upd_resp = btn_enabled(
+                    ui,
+                    !busy_upd,
+                    Some(Icon::Download),
+                    if ru { "Обновления" } else { "Check Updates" },
+                    BtnKind::Outline,
+                    32.0,
+                )
+                .on_hover_text(if ru {
+                    "Проверить обновления на GitHub"
+                } else {
+                    "Check for updates on GitHub"
                 });
+                if upd_resp.clicked() {
+                    app.start_update_check(ui.ctx(), true);
+                }
             });
             ui.add_space(4.0);
             let upd_msg = match &app.update_status {
@@ -332,11 +370,12 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
 }
 
 fn show_qc_sticker_card(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
-    // Warm cream QC inspection card matching `.kbcard` (`#fffdf4 -> #fbf6e3`, dashed border, 6px mustard left stripe)
+    // QC inspection card matching `.kbcard` (`#fffdf4` in light, warm amber-graphite in dark, 6px mustard left stripe)
+    let p = palette();
     let is_max = app.visual_model() == BoardVisualModel::Ak820MaxUltraHe;
     let resp = egui::Frame::NONE
-        .fill(Color32::from_rgb(0xFE, 0xFB, 0xEC))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0xD9, 0xCF, 0xA5)))
+        .fill(p.qc_fill)
+        .stroke(Stroke::new(1.0_f32, p.qc_border))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin {
             left: 22,
@@ -345,6 +384,9 @@ fn show_qc_sticker_card(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
             bottom: 14,
         })
         .show(ui, |ui| {
+            let card_inner = (ui.available_width() - 2.0).max(160.0);
+            ui.set_width(card_inner);
+            ui.set_max_width(card_inner);
             // Header row: mini keyboard + model title + verified/mode pills + refresh button
             ui.horizontal_wrapped(|ui| {
                 let (mini_r, _) = ui.allocate_exact_size(Vec2::new(64.0, 30.0), egui::Sense::hover());
@@ -352,30 +394,30 @@ fn show_qc_sticker_card(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
                     let title = if is_max { "AK820 MAX ULTRA HE" } else { "AJAZZ AK820" };
-                    ui.label(text_bold(title, 15.5).color(INK));
+                    ui.label(text_bold(title, 15.5).color(p.ink));
                     ui.horizontal_wrapped(|ui| {
                         let verified = app
                             .device_info
                             .as_ref()
                             .is_some_and(|i| !is_max || is_hfd_device_ids(i.vendor_id, i.product_id));
                         if app.connected && verified {
-                            ui_icon(ui, Icon::BadgeCheck, 14.0, OK);
-                            ui.label(text_semibold(if ru { "Проверено" } else { "QC Verified" }, 12.0).color(OK));
+                            ui_icon(ui, Icon::BadgeCheck, 14.0, p.ok);
+                            ui.label(text_semibold(if ru { "Проверено" } else { "QC Verified" }, 12.0).color(p.ok));
                         } else if app.demo_mode {
-                            ui_icon(ui, Icon::HelpCircle, 14.0, MUSTARD_INK);
-                            ui.label(text_semibold("DEMO", 12.0).color(MUSTARD_INK));
+                            ui_icon(ui, Icon::HelpCircle, 14.0, p.mustard_ink);
+                            ui.label(text_semibold("DEMO", 12.0).color(p.mustard_ink));
                         } else {
-                            ui_icon(ui, Icon::HelpCircle, 14.0, MUSTARD_INK);
-                            ui.label(text_semibold(if ru { "Оффлайн" } else { "Offline" }, 12.0).color(MUSTARD_INK));
+                            ui_icon(ui, Icon::HelpCircle, 14.0, p.mustard_ink);
+                            ui.label(text_semibold(if ru { "Оффлайн" } else { "Offline" }, 12.0).color(p.mustard_ink));
                         }
                         if app.is_hfd() {
                             pill_badge_icon(
                                 ui,
                                 Some(if app.is_24g() { Icon::Radio } else { Icon::Cable }),
                                 if app.is_24g() { "2.4G" } else { "USB-C" },
-                                Color32::WHITE,
-                                INK_2,
-                                Color32::from_rgb(0xD9, 0xCF, 0xA5),
+                                p.qc_pill_bg,
+                                p.ink_2,
+                                p.qc_border,
                             );
                         }
                     });
@@ -399,10 +441,10 @@ fn show_qc_sticker_card(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
             let pid = app.device_info.as_ref().map(|d| d.product_id).unwrap_or(if is_max { 0x8033 } else { 0x505B });
             let up = app.device_info.as_ref().and_then(|d| d.usage_page).unwrap_or(if is_max { 0xFF68 } else { 0xFF1C });
 
-            egui::ScrollArea::horizontal().id_salt("qc_specs_hscroll").show(ui, |ui| {
+            egui::ScrollArea::horizontal().id_salt("qc_specs_hscroll").max_width(card_inner).show(ui, |ui| {
                 egui::Grid::new("qc_specs_grid").spacing([14.0, 7.0]).show(ui, |ui| {
                     let mut row = |k: &str, v: String, swatch: Option<Color32>| {
-                        ui.label(text_semibold(k, 12.0).color(INK_2));
+                        ui.label(text_semibold(k, 12.0).color(p.ink_2));
                         ui.horizontal(|ui| {
                             if let Some(c) = swatch {
                                 let (sr, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
@@ -410,7 +452,7 @@ fn show_qc_sticker_card(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                                 ui.painter().rect_filled(sr, CornerRadius::same(4), c);
                                 ui.painter().rect_stroke(sr, CornerRadius::same(4), Stroke::new(1.0_f32, Color32::from_black_alpha(45)), egui::StrokeKind::Inside);
                             }
-                            ui.label(text_mono(v, 12.5).color(INK));
+                            ui.label(text_mono(v, 12.5).color(p.ink));
                         });
                         ui.end_row();
                     };
@@ -460,7 +502,7 @@ fn show_qc_sticker_card(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
             // Authentic Barcode at bottom of QC Sticker (`.kbcard__barcode`)
             ui.add_space(10.0);
             let div_r = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover()).0;
-            ui.painter().line_segment([div_r.left_center(), div_r.right_center()], Stroke::new(1.0_f32, Color32::from_rgb(0xE3, 0xD9, 0xB4)));
+            ui.painter().line_segment([div_r.left_center(), div_r.right_center()], Stroke::new(1.0_f32, p.qc_divider));
             ui.add_space(6.0);
 
             let tag = format!(
@@ -477,12 +519,12 @@ fn show_qc_sticker_card(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                         let w = 1.0 + ((nibble >> shift) & 3) as f32 * 0.9;
                         if bx + w <= bc_r.right() {
                             let r = Rect::from_min_size(Pos2::new(bx, bc_r.top()), Vec2::new(w, bc_r.height()));
-                            ui.painter().rect_filled(r, CornerRadius::same(1), INK);
+                            ui.painter().rect_filled(r, CornerRadius::same(1), p.ink);
                         }
                         bx += w + 1.8;
                     }
                 }
-                ui.label(text_mono(tag, 12.0).color(INK_2));
+                ui.label(text_mono(tag, 12.0).color(p.ink_2));
             });
         })
         .response;
@@ -500,8 +542,6 @@ fn show_qc_sticker_card(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
             ne: 0,
             se: 0,
         },
-        MUSTARD,
+        p.mustard,
     );
-
-    let _ = (subtle_card_frame(), SURFACE_MUTED);
 }

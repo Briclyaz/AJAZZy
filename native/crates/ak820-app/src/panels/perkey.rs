@@ -20,15 +20,6 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
     crate::show_stage_topbar(ui, app, ru);
     ui.add_space(4.0);
 
-    let mut preview_map = std::collections::HashMap::new();
-    if is_hfd {
-        for c in &app.he_profile.custom_leds {
-            preview_map.insert(c.led_id, [c.red, c.green, c.blue]);
-        }
-    } else {
-        preview_map.clone_from(&app.ev_per_key_colors);
-    }
-
     let sel_primary = if is_hfd {
         app.hfd_perkey_selected.first().copied()
     } else {
@@ -44,7 +35,11 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
         reduce_motion: app.reduce_motion,
         selected_id: sel_primary,
         marked_ids: &app.hfd_perkey_selected,
-        per_key_colors: Some(&preview_map),
+        per_key_colors: Some(if is_hfd {
+            &app.hfd_per_key_colors
+        } else {
+            &app.ev_per_key_colors
+        }),
         sub_labels: None,
         badges: None,
         calibrated_ids: None,
@@ -86,7 +81,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
         app.hfd_perkey_selected = hits;
     }
 
-    ui.add_space(12.0);
+    ui.add_space(18.0);
 
     card_frame().show(ui, |ui| {
         two_columns(ui, 16.0, app, |ui, app| {
@@ -143,7 +138,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
                 }
                 if btn(ui, Some(Icon::Trash), if ru { "Очистить все" } else { "Clear All" }, BtnKind::Danger, 34.0).clicked() {
                     if is_hfd {
-                        app.he_profile.custom_leds.clear();
+                        app.clear_hfd_custom_leds();
                     } else {
                         app.ev_per_key_colors.clear();
                     }
@@ -176,7 +171,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
                             })
                         })
                         .collect();
-                    app.he_profile.custom_leds = full.clone();
+                    app.set_hfd_custom_leds(full.clone());
                     app.save_current_he_profile();
                     if app.connected {
                         app.busy = Some("perkey".to_owned());

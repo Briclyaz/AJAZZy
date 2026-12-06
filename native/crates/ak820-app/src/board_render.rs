@@ -10,9 +10,10 @@ use eframe::egui::{
 };
 
 use crate::color_picker::hsv_to_rgb;
-use crate::theme::{lerp_color, INK, MUSTARD, OK_DOT, SURFACE};
+use crate::theme::{lerp_color, mono_bold_family, palette, semibold_family, CASE_DARK};
 
 const NUM_KEYS: usize = AK820MAX_KEY_LAYOUT.len();
+const EXTRA_GALLEY_CAP: usize = 384;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoardVisualModel {
@@ -122,7 +123,7 @@ fn snap_pos(pos: Pos2, ppp: f32) -> Pos2 {
 
 #[inline]
 fn font_semibold(sz: f32) -> FontId {
-    FontId::new(sz, FontFamily::Name("semibold".into()))
+    FontId::new(sz, semibold_family())
 }
 
 fn layout_fit_no_wrap(
@@ -167,12 +168,24 @@ fn layout_fit_no_wrap(
 }
 
 #[derive(Clone)]
+struct CapPostOverlay {
+    idx: usize,
+    rect: Rect,
+    top_rect: Rect,
+    cap_top: Color32,
+    cap_legend: Color32,
+    travel_mm: f32,
+}
+
+#[derive(Clone)]
 struct BoardAnimCache {
     scale_q: i32,
     ppp_q: i32,
     legend_galleys: Vec<Option<Arc<Galley>>>,
     shifted_galleys: Vec<Option<Arc<Galley>>>,
-    extra_galleys: HashMap<(u8, u16, String), Arc<Galley>>,
+    extra_galleys: HashMap<(u8, u16), HashMap<String, Arc<Galley>>>,
+    extra_galleys_count: usize,
+    overlays_scratch: Vec<CapPostOverlay>,
     press_v: [f32; NUM_KEYS],
     hover_v: [f32; NUM_KEYS],
     last_press_t: [f32; NUM_KEYS],
@@ -197,6 +210,8 @@ impl BoardAnimCache {
             legend_galleys: vec![None; NUM_KEYS],
             shifted_galleys: vec![None; NUM_KEYS],
             extra_galleys: HashMap::new(),
+            extra_galleys_count: 0,
+            overlays_scratch: Vec::with_capacity(NUM_KEYS),
             press_v: [0.0; NUM_KEYS],
             hover_v: [0.0; NUM_KEYS],
             last_press_t: [-10.0; NUM_KEYS],
@@ -217,10 +232,11 @@ impl BoardAnimCache {
         self.scale_q = q;
         self.ppp_q = ppp_q;
         self.extra_galleys.clear();
+        self.extra_galleys_count = 0;
         self.legend_galleys.resize(NUM_KEYS, None);
         self.shifted_galleys.resize(NUM_KEYS, None);
 
-        let semibold: FontFamily = FontFamily::Name("semibold".into());
+        let semibold = semibold_family();
         let fit_min = if scale < 0.85 { 5.5 } else { 7.0 };
         let sh_fit_min = if scale < 0.85 { 5.0 } else { 6.5 };
 
@@ -318,6 +334,17 @@ impl BoardAnimCache {
         });
     }
 
+    fn insert_extra(&mut self, bucket_key: (u8, u16), text: &str, g: Arc<Galley>) {
+        if self.extra_galleys_count >= EXTRA_GALLEY_CAP {
+            self.extra_galleys.clear();
+            self.extra_galleys_count = 0;
+        }
+        let bucket = self.extra_galleys.entry(bucket_key).or_default();
+        if bucket.insert(text.to_owned(), g).is_none() {
+            self.extra_galleys_count += 1;
+        }
+    }
+
     fn get_or_layout_extra(
         &mut self,
         ctx: &egui::Context,
@@ -326,19 +353,16 @@ impl BoardAnimCache {
         font: FontId,
     ) -> Arc<Galley> {
         let sz_q = (font.size * 2.0).round() as u16;
-        if let Some((_, g)) = self
-            .extra_galleys
-            .iter()
-            .find(|((k, s_q, s), _)| *k == kind && *s_q == sz_q && s == text)
-        {
+        let key = (kind, sz_q);
+        if let Some(g) = self.extra_galleys.get(&key).and_then(|m| m.get(text)) {
             return Arc::clone(g);
         }
         let g = ctx.fonts(|fonts| fonts.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER));
-        self.extra_galleys
-            .insert((kind, sz_q, text.to_owned()), Arc::clone(&g));
+        self.insert_extra(key, text, Arc::clone(&g));
         g
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn get_or_layout_extra_fit(
         &mut self,
         ctx: &egui::Context,
@@ -354,18 +378,14 @@ impl BoardAnimCache {
         let w_bucket = (max_w.round().clamp(1.0, 500.0) as u16)
             .saturating_mul(100)
             .saturating_add((snap_font_size(target_sz) * 2.0).round() as u16);
-        if let Some((_, g)) = self
-            .extra_galleys
-            .iter()
-            .find(|((k, b_q, s), _)| *k == kind && *b_q == w_bucket && s == text)
-        {
+        let key = (kind, w_bucket);
+        if let Some(g) = self.extra_galleys.get(&key).and_then(|m| m.get(text)) {
             return Arc::clone(g);
         }
         let g = ctx.fonts(|fonts| {
             layout_fit_no_wrap(fonts, text, family, target_sz, min_sz, max_w, max_h)
         });
-        self.extra_galleys
-            .insert((kind, w_bucket, text.to_owned()), Arc::clone(&g));
+        self.insert_extra(key, text, Arc::clone(&g));
         g
     }
 }
@@ -971,23 +991,97 @@ fn push_key_led_glow(
     }
 }
 
+/// Renders the stylized geometric `Λ J Λ Z Z` hardware emblem stamped along the AK820 MAX front chin.
+fn draw_ajazz_bezel_logo(painter: &egui::Painter, center: Pos2, scale: f32, col: Color32) {
+    let gw = 4.2 * scale;
+    let gh = 3.1 * scale;
+    let gap = 3.2 * scale;
+    let total_w = 5.0 * gw + 4.0 * gap;
+    let mut x = center.x - total_w * 0.5;
+    let y0 = center.y - gh * 0.5;
+    let y1 = center.y + gh * 0.5;
+    let stroke = Stroke::new((1.05 * scale).clamp(0.85, 2.0), col);
+
+    // Λ
+    painter.add(Shape::line(
+        vec![Pos2::new(x, y1), Pos2::new(x + gw * 0.5, y0), Pos2::new(x + gw, y1)],
+        stroke,
+    ));
+    x += gw + gap;
+
+    // J
+    painter.add(Shape::line(
+        vec![
+            Pos2::new(x + gw * 0.85, y0),
+            Pos2::new(x + gw * 0.85, y1 - gh * 0.28),
+            Pos2::new(x + gw * 0.62, y1),
+            Pos2::new(x + gw * 0.15, y1),
+            Pos2::new(x, y1 - gh * 0.25),
+        ],
+        stroke,
+    ));
+    x += gw + gap;
+
+    // Λ
+    painter.add(Shape::line(
+        vec![Pos2::new(x, y1), Pos2::new(x + gw * 0.5, y0), Pos2::new(x + gw, y1)],
+        stroke,
+    ));
+    x += gw + gap;
+
+    // Z Z
+    for _ in 0..2 {
+        painter.add(Shape::line(
+            vec![
+                Pos2::new(x, y0),
+                Pos2::new(x + gw, y0),
+                Pos2::new(x, y1),
+                Pos2::new(x + gw, y1),
+            ],
+            stroke,
+        ));
+        x += gw + gap;
+    }
+}
+
+/// Renders the upright battery icon beneath the third LED indicator on AK820 MAX Ultra HE.
+fn draw_tiny_battery_glyph(painter: &egui::Painter, center: Pos2, scale: f32, col: Color32) {
+    let bw = (3.8 * scale).max(3.5);
+    let bh = (5.2 * scale).max(4.5);
+    let body = Rect::from_center_size(center + Vec2::new(0.0, 0.5 * scale), Vec2::new(bw, bh));
+    let cap = Rect::from_center_size(
+        Pos2::new(center.x, body.top() - 0.55 * scale),
+        Vec2::new((bw * 0.48).max(2.0), (1.0 * scale).max(1.0)),
+    );
+    painter.rect_filled(cap, CornerRadius::ZERO, col);
+    painter.rect_stroke(
+        body,
+        CornerRadius::same(1),
+        Stroke::new((0.85 * scale).max(0.75), col),
+        StrokeKind::Inside,
+    );
+}
+
 pub fn show_board(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash + Copy,
     state: &BoardRenderState<'_>,
 ) -> BoardOutput {
     let mut output = BoardOutput::default();
-    let marked_set: HashSet<u8> = state.marked_ids.iter().copied().collect();
+    let mut marked_mask = [false; 256];
+    for &id in state.marked_ids {
+        marked_mask[id as usize] = true;
+    }
     let board_uid = ui.make_persistent_id(id_salt);
     let cache_id = board_uid.with("anim_cache");
 
     let v_left = 91.0;
-    let v_top = 8.0;
+    let v_top = 6.2;
     let v_w = 494.0;
-    let v_h = 204.0;
+    let v_h = 206.5;
 
     let avail_w = ui.available_width().clamp(220.0, 940.0);
-    let max_h = (ui.ctx().screen_rect().height() * 0.40).clamp(140.0, 360.0);
+    let max_h = (ui.ctx().screen_rect().height() * 0.36).clamp(140.0, 315.0);
     let scale = (avail_w / v_w).min(max_h / v_h).clamp(0.42, 1.95);
     let board_size = Vec2::new(v_w * scale, v_h * scale);
 
@@ -1009,6 +1103,7 @@ pub fn show_board(
     let to_screen_rect = |vx: f32, vy: f32, vw: f32, vh: f32| -> Rect {
         Rect::from_min_size(to_screen(vx, vy), Vec2::new(vw * scale, vh * scale))
     };
+    let case_rect = to_screen_rect(91.0, 8.0, 494.0, 204.0);
 
     let painter = ui.painter();
     let ppp = ui.ctx().pixels_per_point();
@@ -1041,12 +1136,12 @@ pub fn show_board(
     let case_cr_px = (14.0 * scale).clamp(6.0, 20.0);
     let case_cr = CornerRadius::same(case_cr_px as u8);
     painter.rect_filled(
-        board_rect.translate(Vec2::new(0.0, 6.0 * scale)).expand(1.5 * scale),
+        case_rect.translate(Vec2::new(0.0, 6.0 * scale)).expand(1.5 * scale),
         case_cr,
         Color32::from_black_alpha(32),
     );
     painter.rect_filled(
-        board_rect.translate(Vec2::new(0.0, 3.0 * scale)),
+        case_rect.translate(Vec2::new(0.0, 3.0 * scale)),
         case_cr,
         Color32::from_black_alpha(52),
     );
@@ -1054,41 +1149,65 @@ pub fn show_board(
     let mut bg_mesh = Mesh::default();
     match state.model {
         BoardVisualModel::Ak820Classic => {
-            painter.rect_filled(board_rect, case_cr, Color32::from_rgb(0x20, 0x22, 0x27));
+            painter.rect_filled(case_rect, case_cr, Color32::from_rgb(0x20, 0x22, 0x27));
             push_chamfered_vgrad(
                 &mut bg_mesh,
-                board_rect.shrink(1.0),
+                case_rect.shrink(1.0),
                 case_cr_px,
                 Color32::from_rgb(0x36, 0x38, 0x3F),
                 Color32::from_rgb(0x13, 0x14, 0x18),
             );
             painter.rect_stroke(
-                board_rect,
+                case_rect,
                 case_cr,
                 Stroke::new(1.2_f32, Color32::from_rgb(0x4E, 0x51, 0x5A)),
                 StrokeKind::Inside,
             );
         }
         BoardVisualModel::Ak820MaxUltraHe => {
-            painter.rect_filled(board_rect, case_cr, Color32::from_rgb(0x14, 0x15, 0x19));
+            // Subtle rear physical toggle switches protruding along top-right edge (MAC/WIN & 2.4G/USB/BT)
+            for sw_x in [416.0_f32, 486.0_f32] {
+                let sw_r = to_screen_rect(sw_x, 6.4, 18.0, 2.4);
+                painter.rect_filled(sw_r, CornerRadius::same(1), Color32::from_rgb(0x2A, 0x2D, 0x35));
+                painter.rect_stroke(
+                    sw_r,
+                    CornerRadius::same(1),
+                    Stroke::new(0.8_f32, Color32::from_rgb(0x4C, 0x50, 0x5B)),
+                    StrokeKind::Inside,
+                );
+            }
+
+            let rim = if palette().is_dark {
+                Color32::from_rgb(0x44, 0x48, 0x54)
+            } else {
+                Color32::from_rgb(0x34, 0x37, 0x40)
+            };
+            painter.rect_filled(case_rect, case_cr, Color32::from_rgb(0x14, 0x15, 0x19));
             push_chamfered_vgrad(
                 &mut bg_mesh,
-                board_rect.shrink(1.0),
+                case_rect.shrink(1.0),
                 case_cr_px,
-                Color32::from_rgb(0x23, 0x25, 0x2B),
-                Color32::from_rgb(0x0D, 0x0E, 0x11),
+                Color32::from_rgb(0x26, 0x29, 0x30),
+                Color32::from_rgb(0x10, 0x11, 0x15),
             );
             painter.rect_stroke(
-                board_rect,
+                case_rect,
                 case_cr,
-                Stroke::new(1.2_f32, Color32::from_rgb(0x30, 0x33, 0x3C)),
+                Stroke::new(1.2_f32, rim),
+                StrokeKind::Inside,
+            );
+            // Outer chamfered bezel contour matching AK820 MAX stepped top shell
+            painter.rect_stroke(
+                case_rect.shrink((2.0 * scale).max(1.2)),
+                CornerRadius::same((case_cr_px - 1.5).max(4.0) as u8),
+                Stroke::new(0.8_f32, Color32::from_white_alpha(20)),
                 StrokeKind::Inside,
             );
         }
     }
 
     // 2. Recessed Plate Well inside same background mesh (NO clip switches!)
-    let plate_rect = to_screen_rect(95.5, 13.0, 483.0, 192.0);
+    let plate_rect = to_screen_rect(95.5, 13.0, 483.0, 191.5);
     let plate_cr_px = (7.5 * scale).clamp(4.0, 12.0);
     let plate_cr = CornerRadius::same(plate_cr_px as u8);
     painter.rect_filled(plate_rect, plate_cr, Color32::from_rgb(0x0A, 0x0B, 0x0E));
@@ -1096,7 +1215,7 @@ pub fn show_board(
         &mut bg_mesh,
         plate_rect.shrink(1.0),
         plate_cr_px,
-        Color32::from_rgb(0x17, 0x19, 0x1D),
+        Color32::from_rgb(0x16, 0x18, 0x1C),
         Color32::from_rgb(0x08, 0x09, 0x0C),
     );
     painter.add(Shape::mesh(bg_mesh));
@@ -1104,40 +1223,38 @@ pub fn show_board(
     // Bottom bezel highlight & seam grooves
     painter.line_segment(
         [
-            Pos2::new(board_rect.left() + 18.0 * scale, board_rect.bottom() - 1.5),
-            Pos2::new(board_rect.right() - 18.0 * scale, board_rect.bottom() - 1.5),
+            Pos2::new(case_rect.left() + 18.0 * scale, case_rect.bottom() - 1.5),
+            Pos2::new(case_rect.right() - 18.0 * scale, case_rect.bottom() - 1.5),
         ],
-        Stroke::new(1.0_f32, Color32::from_white_alpha(24)),
+        Stroke::new(1.0_f32, Color32::from_white_alpha(26)),
     );
-    if state.model == BoardVisualModel::Ak820MaxUltraHe {
-        let bezel_sz = snap_font_size((6.8 * scale).clamp(7.5, 11.5).min((8.5 * scale).max(6.0)));
-        let bezel_g = cache.get_or_layout_extra(
-            ui.ctx(),
-            3,
-            "A J A Z Z",
-            font_semibold(bezel_sz),
-        );
-        let anchor = to_screen(102.0, 208.5);
-        let pos = snap_pos(Pos2::new(anchor.x, anchor.y - bezel_g.size().y * 0.5), ppp);
-        painter.galley(pos, bezel_g, Color32::from_rgb(0x88, 0x8D, 0x99));
-    }
 
-    let sep_y = to_screen(100.0, 49.0).y;
-    painter.line_segment(
-        [
-            Pos2::new(plate_rect.left() + 6.0, sep_y),
-            Pos2::new(plate_rect.right() - 6.0, sep_y),
-        ],
-        Stroke::new(1.5_f32, Color32::from_black_alpha(190)),
-    );
-    let sep_x = to_screen(539.5, 50.0).x;
-    painter.line_segment(
-        [
-            Pos2::new(sep_x, to_screen(0.0, 50.0).y),
-            Pos2::new(sep_x, plate_rect.bottom() - 4.0),
-        ],
-        Stroke::new(2.0_f32, Color32::from_black_alpha(180)),
-    );
+    if state.model == BoardVisualModel::Ak820Classic {
+        let sep_y = to_screen(100.0, 49.0).y;
+        painter.line_segment(
+            [
+                Pos2::new(plate_rect.left() + 6.0, sep_y),
+                Pos2::new(plate_rect.right() - 6.0, sep_y),
+            ],
+            Stroke::new(1.5_f32, Color32::from_black_alpha(190)),
+        );
+        let sep_x = to_screen(539.5, 50.0).x;
+        painter.line_segment(
+            [
+                Pos2::new(sep_x, to_screen(0.0, 50.0).y),
+                Pos2::new(sep_x, plate_rect.bottom() - 4.0),
+            ],
+            Stroke::new(2.0_f32, Color32::from_black_alpha(180)),
+        );
+    } else {
+        // Real AK820 MAX Ultra HE embossed geometric AJAZZ logo on bottom-right front chin under the arrow cluster
+        draw_ajazz_bezel_logo(
+            painter,
+            to_screen(525.0, 208.1),
+            scale,
+            Color32::from_rgb(0x6E, 0x73, 0x80),
+        );
+    }
     painter.rect_stroke(
         plate_rect,
         plate_cr,
@@ -1280,6 +1397,31 @@ pub fn show_board(
         painter.add(Shape::mesh(glow_mesh));
     }
 
+    // Seamless matte top-case deck bridges for AK820 MAX Ultra HE (separates clusters & masks under-glow without wireframe lines)
+    if state.model == BoardVisualModel::Ak820MaxUltraHe {
+        let deck_fill = Color32::from_rgb(0x16, 0x18, 0x1D);
+        let draw_bridge = |vx: f32, vy: f32, vw: f32, vh: f32| {
+            let r = to_screen_rect(vx, vy, vw, vh);
+            painter.rect_filled(r, CornerRadius::same(1), deck_fill);
+        };
+        // Main horizontal bridge separating F-row/Knob from alpha cluster
+        draw_bridge(95.5, 46.8, 483.0, 4.8);
+        // F-row dividers: [Esc] | [F1..F4] | [F5..F8] | [F9..F12] | [Del] | [Knob]
+        draw_bridge(128.5, 13.0, 6.0, 34.4);
+        draw_bridge(252.2, 13.0, 5.6, 34.4);
+        draw_bridge(375.2, 13.0, 5.6, 34.4);
+        draw_bridge(497.5, 13.0, 6.0, 34.4);
+        draw_bridge(534.5, 13.0, 11.0, 34.4);
+        // Vertical indicator pillar between [Bksp/\|/Enter] and [Home/PgUp/PgDn/End]
+        draw_bridge(533.8, 51.0, 11.4, 93.0);
+        // Inverted-T arrow surround bridges framing [Up / Left / Down / Right]
+        draw_bridge(504.8, 139.5, 39.5, 5.4);
+        draw_bridge(504.8, 139.0, 5.6, 34.5);
+        draw_bridge(539.5, 139.5, 6.0, 34.0);
+        draw_bridge(476.5, 169.5, 5.2, 35.0);
+        draw_bridge(568.8, 169.0, 9.7, 35.5);
+    }
+
     // 5. Second pass: 3D sculpted keycaps (1 batched gradient+dish Mesh + zero clip breaks)
     let mut cap_grad_mesh = Mesh::default();
     cap_grad_mesh.vertices.reserve(NUM_KEYS * 17);
@@ -1291,15 +1433,8 @@ pub fn show_board(
 
     // Draw shadows, skirts, top bases, travel fills, legends and overlays
     // Accumulate gradient + dish highlights into `cap_grad_mesh` and paint it cleanly over `top_rect` bases.
-    struct CapPostOverlay {
-        idx: usize,
-        rect: Rect,
-        top_rect: Rect,
-        cap_top: Color32,
-        cap_legend: Color32,
-        travel_mm: f32,
-    }
-    let mut overlays: Vec<CapPostOverlay> = Vec::with_capacity(NUM_KEYS);
+    let mut overlays = std::mem::take(&mut cache.overlays_scratch);
+    overlays.clear();
 
     for (idx, k) in AK820MAX_KEY_LAYOUT.iter().enumerate() {
         let kid = key_id_for_domain(k, state.id_domain);
@@ -1383,7 +1518,9 @@ pub fn show_board(
     painter.add(Shape::mesh(cap_grad_mesh));
 
     // 6. Third pass: top bevel sheen, press shading, live travel fill, homing, cached Galley legends & badges
-    for ov in overlays {
+    let mono_bold = mono_bold_family();
+    for ov_idx in 0..overlays.len() {
+        let ov = &overlays[ov_idx];
         let k = &AK820MAX_KEY_LAYOUT[ov.idx];
         let kid = key_id_for_domain(k, state.id_domain);
         let press_t = cache.press_v[ov.idx];
@@ -1511,7 +1648,7 @@ pub fn show_board(
                 ui.ctx(),
                 1,
                 sub,
-                FontFamily::Name("mono_bold".into()),
+                mono_bold.clone(),
                 sub_target,
                 sub_min,
                 max_sub_w,
@@ -1537,7 +1674,7 @@ pub fn show_board(
                 ui.ctx(),
                 2,
                 badge,
-                FontFamily::Name("mono_bold".into()),
+                mono_bold.clone(),
                 badge_target,
                 badge_min,
                 max_badge_w,
@@ -1553,7 +1690,8 @@ pub fn show_board(
                 Pos2::new(pill_right - pill_w, pill_top),
                 Vec2::new(pill_w, pill_h),
             );
-            painter.rect_filled(pill_rect, CornerRadius::same(3), MUSTARD);
+            let p = palette();
+            painter.rect_filled(pill_rect, CornerRadius::same(3), p.mustard);
             let pos = snap_pos(
                 Pos2::new(
                     pill_rect.center().x - g.size().x * 0.5,
@@ -1561,7 +1699,7 @@ pub fn show_board(
                 ),
                 ppp,
             );
-            painter.galley(pos, g, INK);
+            painter.galley(pos, g, p.btn_primary_text);
         }
 
         if let Some(cal_set) = state.calibrated_ids {
@@ -1575,12 +1713,12 @@ pub fn show_board(
         }
 
         let is_selected = state.selected_id == Some(kid);
-        let is_marked = marked_set.contains(&kid);
+        let is_marked = marked_mask[kid as usize];
         if is_marked && !is_selected {
             painter.rect_stroke(
                 ov.rect.expand(1.2),
                 r_outer,
-                Stroke::new(2.0_f32, MUSTARD),
+                Stroke::new(2.0_f32, palette().mustard),
                 StrokeKind::Outside,
             );
         }
@@ -1600,6 +1738,7 @@ pub fn show_board(
             );
         }
     }
+    cache.overlays_scratch = overlays;
 
     // 7. Machined Knurled Rotary Knob + Collar
     let knob_rect = to_screen_rect(547.0, 17.0, 28.0, 28.0);
@@ -1629,9 +1768,14 @@ pub fn show_board(
             }
             painter.circle_filled(knob_center, knob_r * 0.72, Color32::from_rgb(0x76, 0x7A, 0x82));
             painter.circle_stroke(knob_center, knob_r * 0.72, Stroke::new(1.0_f32, Color32::from_white_alpha(90)));
+            painter.circle_filled(
+                knob_center - Vec2::new(0.0, knob_r * 0.54),
+                1.6 * scale,
+                Color32::from_white_alpha(220),
+            );
         }
         BoardVisualModel::Ak820MaxUltraHe => {
-            // Sleek matte black knob with subtle thin machined aluminum chamfer rim (photo accurate!)
+            // Sleek matte black endless rotary encoder with brushed chamfer rim (photo accurate, no white dot)
             painter.circle_filled(knob_center, knob_r + 0.3 * scale, Color32::from_rgb(0x28, 0x2B, 0x32));
             painter.circle_stroke(knob_center, knob_r + 0.3 * scale, Stroke::new(1.1_f32, Color32::from_rgb(0x76, 0x7C, 0x88)));
             for step in 0..18 {
@@ -1644,30 +1788,28 @@ pub fn show_board(
             painter.circle_stroke(knob_center, knob_r * 0.84, Stroke::new(0.9_f32, Color32::from_rgb(0x36, 0x39, 0x42)));
         }
     }
-    painter.circle_filled(
-        knob_center - Vec2::new(0.0, knob_r * 0.54),
-        1.6 * scale,
-        Color32::from_white_alpha(220),
-    );
 
     // 8. Status LEDs
-    let ind_sz = snap_font_size((5.6 * scale).clamp(6.5, 9.5).min((8.0 * scale).max(5.5)));
+    let ind_sz = snap_font_size((5.4 * scale).clamp(6.2, 9.2).min((7.5 * scale).max(5.2)));
     let ind_col = Color32::from_rgb(0x94, 0x99, 0xA6);
-    let mut draw_led_dot = |pos: Pos2, active: bool, active_col: Color32, lbl: &str, lbl_offset: Vec2, left_align: bool| {
+    let draw_led_dot_only = |pos: Pos2, active: bool, active_col: Color32| {
         let dot_col = if active && !state.dim {
             active_col
         } else {
-            Color32::from_rgb(0x19, 0x1B, 0x20)
+            Color32::from_rgb(0x12, 0x14, 0x18)
         };
         if active && !state.dim {
             painter.circle_filled(
                 pos,
                 2.8 * scale,
-                Color32::from_rgba_unmultiplied(active_col.r(), active_col.g(), active_col.b(), 65),
+                Color32::from_rgba_unmultiplied(active_col.r(), active_col.g(), active_col.b(), 70),
             );
         }
-        painter.circle_filled(pos, 1.3 * scale, dot_col);
-        painter.circle_stroke(pos, 1.3 * scale, Stroke::new(0.5_f32, Color32::from_white_alpha(38)));
+        painter.circle_filled(pos, 1.25 * scale, dot_col);
+        painter.circle_stroke(pos, 1.25 * scale, Stroke::new(0.5_f32, Color32::from_white_alpha(38)));
+    };
+    let mut draw_led_dot = |pos: Pos2, active: bool, active_col: Color32, lbl: &str, lbl_offset: Vec2, left_align: bool| {
+        draw_led_dot_only(pos, active, active_col);
         let g = cache.get_or_layout_extra(ui.ctx(), 4, lbl, font_semibold(ind_sz));
         let anchor = pos + lbl_offset * scale;
         let text_pos = snap_pos(
@@ -1681,26 +1823,27 @@ pub fn show_board(
         painter.galley(text_pos, g, ind_col);
     };
 
+    let p = palette();
     match state.model {
         BoardVisualModel::Ak820Classic => {
             let housing = to_screen_rect(535.0, 67.0, 9.0, 62.0);
             painter.rect_filled(housing, CornerRadius::same(3), Color32::from_black_alpha(120));
             painter.rect_stroke(housing, CornerRadius::same(3), Stroke::new(0.8_f32, Color32::from_white_alpha(16)), StrokeKind::Inside);
-            draw_led_dot(to_screen(539.5, 76.0), state.capslock_on, OK_DOT, "C", Vec2::new(0.0, 6.0), false);
-            draw_led_dot(to_screen(539.5, 97.0), state.winlock_on, MUSTARD, "W", Vec2::new(0.0, 6.0), false);
+            draw_led_dot(to_screen(539.5, 76.0), state.capslock_on, p.ok_dot, "C", Vec2::new(0.0, 6.0), false);
+            draw_led_dot(to_screen(539.5, 97.0), state.winlock_on, p.mustard, "W", Vec2::new(0.0, 6.0), false);
             draw_led_dot(to_screen(539.5, 118.0), true, Color32::WHITE, "OS", Vec2::new(0.0, 6.0), false);
         }
         BoardVisualModel::Ak820MaxUltraHe => {
-            draw_led_dot(to_screen(428.0, 208.5), state.capslock_on, OK_DOT, "C", Vec2::new(3.2, 0.0), true);
-            draw_led_dot(to_screen(450.0, 208.5), state.winlock_on, MUSTARD, "W", Vec2::new(3.2, 0.0), true);
-            draw_led_dot(
-                to_screen(472.0, 208.5),
+            // Vertical LED dots in divider pillar between Bksp/\|/Enter and Home/PgUp/PgDn: Dot -> C, Dot -> W, Dot -> Battery icon
+            draw_led_dot(to_screen(539.5, 64.5), state.capslock_on, Color32::WHITE, "C", Vec2::new(0.0, 7.8), false);
+            draw_led_dot(to_screen(539.5, 88.5), state.winlock_on, p.mustard, "W", Vec2::new(0.0, 7.8), false);
+            let bat_dot_pos = to_screen(539.5, 112.5);
+            draw_led_dot_only(
+                bat_dot_pos,
                 state.wireless_24g,
                 Color32::from_rgb(0x45, 0xC4, 0xFF),
-                "2.4",
-                Vec2::new(3.2, 0.0),
-                true,
             );
+            draw_tiny_battery_glyph(painter, to_screen(539.5, 120.5), scale, ind_col);
         }
     }
 
@@ -1722,7 +1865,7 @@ pub fn show_board(
                 painter.rect_stroke(
                     sel_rect,
                     CornerRadius::ZERO,
-                    Stroke::new(1.2_f32, MUSTARD),
+                    Stroke::new(1.2_f32, p.mustard),
                     StrokeKind::Inside,
                 );
             }
@@ -1749,14 +1892,14 @@ pub fn show_board(
     ui.ctx().data_mut(|d| d.insert_temp(cache_id, cache));
 
     // 10. Smart throttled repaint scheduler (0% CPU when Static/Off/Minimized)
-    let _ = SURFACE;
+    let _ = CASE_DARK;
     if !is_minimized && !state.reduce_motion {
         if wake_t < 0.99 && !state.dim {
             ui.ctx().request_repaint_after(Duration::from_millis(16));
         } else if needs_spring_anim {
             ui.ctx().request_repaint_after(Duration::from_millis(16));
         } else if needs_lighting_anim {
-            let interval = if is_focused { 33 } else { 85 };
+            let interval = if is_focused { 33 } else { 100 };
             ui.ctx().request_repaint_after(Duration::from_millis(interval));
         }
     }

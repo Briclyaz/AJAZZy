@@ -5,29 +5,35 @@ mod board_render;
 mod color_picker;
 mod icons;
 mod panels;
+mod splash;
 mod theme;
 mod updater;
 
-pub const APP_VERSION: &str = "v0.2 RELEASE";
+pub const APP_VERSION: &str = "v0.3 RELEASE";
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE,
+};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GetWindow, GetWindowLongW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsZoomed, PostMessageW, SetForegroundWindow,
-    SetWindowPos, ShowWindow, GWL_STYLE, GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW,
-    SW_SHOWNORMAL, WM_CLOSE, WS_CAPTION,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
+    SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
+    GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
+    WM_CLOSE, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 
 use ak820_proto::i18n::{translate_hfd_mode_name, Lang};
-use ak820_proto::protocol::mode_name;
+use ak820_proto::protocol::{mode_name, POLLING_RATES};
 use ak820_proto::types::{ConnectType, DemoModel, ProtocolFamilyResolved, TabId};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Frame, Margin, Pos2, Rect, Sense, Stroke, Vec2,
@@ -40,11 +46,9 @@ use app_state::AppState;
 use board_render::{show_board, BoardRenderState, BoardVisualModel};
 use icons::{draw_icon, draw_mini_keyboard, ui_icon, Icon};
 use theme::{
-    btn, card_frame, font_semibold, icon_square_button, install_fonts_and_style, lerp_color,
-    panel_shadow, pill_badge_icon, primary_button, sliding_segmented, subtle_card_frame,
-    text_bold, text_semibold, BtnKind, DANGER, DANGER_BG, DANGER_BORDER, GROUND, INK, INK_2,
-    INK_3, LINE, MUSTARD, MUSTARD_2, MUSTARD_INK, OK, OK_BG, OK_BORDER, OK_DOT, SURFACE,
-    SURFACE_2, WARN,
+    btn, card_frame, font_semibold, ground, icon_square_button, install_fonts_and_style,
+    lerp_color, line_2, palette, panel_shadow, pill_badge_icon, primary_button, sliding_segmented,
+    subtle_card_frame, text_bold, text_semibold, BtnKind,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -58,10 +62,16 @@ struct AjazzyApp {
     _tray: Option<TrayIcon>,
     tray_rx: mpsc::Receiver<TrayAction>,
     force_quit: Arc<AtomicBool>,
+    tray_hidden: Arc<AtomicBool>,
     brand_icon_tex: egui::TextureHandle,
+    splash_logo_tex: egui::TextureHandle,
+    splash: splash::SplashScreen,
     hwnd: Arc<AtomicIsize>,
+    win11_rounded: bool,
+    applied_dwm_dark: Option<bool>,
     initial_fit_attempts: u8,
     needs_center: bool,
+    exit_saved: bool,
 }
 
 fn find_app_hwnd() -> Option<isize> {
@@ -75,9 +85,9 @@ fn find_app_hwnd() -> Option<isize> {
         GetWindowThreadProcessId(hwnd, Some(&mut proc_id));
         if proc_id == data.pid {
             let owner = GetWindow(hwnd, GW_OWNER).ok();
-            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-            let has_caption = (style & WS_CAPTION.0) == WS_CAPTION.0;
-            if has_caption && (owner.is_none() || owner == Some(HWND(std::ptr::null_mut()))) {
+            let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            let is_tool = (ex_style & WS_EX_TOOLWINDOW.0) != 0;
+            if !is_tool && (owner.is_none() || owner == Some(HWND(std::ptr::null_mut()))) {
                 let mut buf = [0u16; 64];
                 let len = windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut buf);
                 let title = String::from_utf16_lossy(&buf[..len as usize]);
@@ -129,6 +139,58 @@ fn ensure_hwnd(hwnd_atom: &AtomicIsize) -> Option<HWND> {
     }
 }
 
+fn lock_fixed_window_style(hwnd: HWND) {
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let locked = style & !(WS_MAXIMIZEBOX.0 | WS_THICKFRAME.0);
+        if locked != style {
+            let _ = SetWindowLongW(hwnd, GWL_STYLE, locked as i32);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND(std::ptr::null_mut()),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+fn apply_dwm_window_attributes(hwnd: HWND, dark: bool) -> bool {
+    unsafe {
+        let corner = DWMWCP_ROUND;
+        let rounded = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        )
+        .is_ok();
+
+        let dark_flag: BOOL = BOOL::from(dark);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark_flag as *const BOOL).cast(),
+            std::mem::size_of::<BOOL>() as u32,
+        );
+
+        let border = line_2();
+        let colorref: u32 =
+            (border.r() as u32) | ((border.g() as u32) << 8) | ((border.b() as u32) << 16);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&colorref as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+
+        rounded
+    }
+}
+
 fn center_hwnd_on_monitor(hwnd: HWND) {
     unsafe {
         let mut wr = RECT::default();
@@ -159,7 +221,8 @@ fn center_hwnd_on_monitor(hwnd: HWND) {
     }
 }
 
-fn win32_show_and_focus(hwnd_atom: &AtomicIsize, ctx: &egui::Context) {
+fn win32_show_and_focus(hwnd_atom: &AtomicIsize, tray_hidden: &AtomicBool, ctx: &egui::Context) {
+    tray_hidden.store(false, Ordering::SeqCst);
     if let Some(hwnd) = ensure_hwnd(hwnd_atom) {
         unsafe {
             if IsIconic(hwnd).as_bool() {
@@ -197,7 +260,8 @@ fn win32_show_and_focus(hwnd_atom: &AtomicIsize, ctx: &egui::Context) {
     ctx.request_repaint();
 }
 
-fn win32_hide_to_tray(hwnd_atom: &AtomicIsize, ctx: &egui::Context) {
+fn win32_hide_to_tray(hwnd_atom: &AtomicIsize, tray_hidden: &AtomicBool, ctx: &egui::Context) {
+    tray_hidden.store(true, Ordering::SeqCst);
     let hwnd = ensure_hwnd(hwnd_atom);
     ctx.send_viewport_cmd(ViewportCommand::Visible(false));
     if let Some(hwnd) = hwnd {
@@ -205,7 +269,6 @@ fn win32_hide_to_tray(hwnd_atom: &AtomicIsize, ctx: &egui::Context) {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
     }
-    ctx.request_repaint();
 }
 
 impl AjazzyApp {
@@ -219,29 +282,78 @@ impl AjazzyApp {
             brand_img,
             egui::TextureOptions::LINEAR,
         );
+        let (s_rgba, sw, sh) = theme::generate_splash_logo_rgba();
+        let splash_img = egui::ColorImage::from_rgba_unmultiplied([sw as usize, sh as usize], &s_rgba);
+        let splash_logo_tex = cc.egui_ctx.load_texture(
+            "ajazzy_splash_logo",
+            splash_img,
+            egui::TextureOptions::LINEAR,
+        );
 
         let (tray_tx, tray_rx) = mpsc::channel();
         let force_quit = Arc::new(AtomicBool::new(false));
+        let tray_hidden = Arc::new(AtomicBool::new(false));
         let hwnd = Arc::new(AtomicIsize::new(
             hwnd_from_handle_provider(cc)
                 .or_else(find_app_hwnd)
                 .unwrap_or(0),
         ));
+        let state = AppState::new(&cc.egui_ctx);
+        let splash = splash::SplashScreen::new(state.reduce_motion);
+        let mut win11_rounded = false;
+        let mut applied_dwm_dark = None;
         if let Some(h) = ensure_hwnd(&hwnd) {
+            lock_fixed_window_style(h);
+            win11_rounded = apply_dwm_window_attributes(h, state.dark_mode);
+            applied_dwm_dark = Some(state.dark_mode);
             center_hwnd_on_monitor(h);
         }
-        let tray = setup_tray(&cc.egui_ctx, tray_tx, force_quit.clone(), hwnd.clone());
+        let tray = setup_tray(
+            &cc.egui_ctx,
+            tray_tx,
+            force_quit.clone(),
+            tray_hidden.clone(),
+            hwnd.clone(),
+        );
 
         Self {
-            state: AppState::new(&cc.egui_ctx),
+            state,
             _tray: tray,
             tray_rx,
             force_quit,
+            tray_hidden,
             brand_icon_tex,
+            splash_logo_tex,
+            splash,
             hwnd,
+            win11_rounded,
+            applied_dwm_dark,
             initial_fit_attempts: 0,
             needs_center: true,
+            exit_saved: false,
         }
+    }
+
+    fn save_on_exit_once(&mut self) {
+        if !self.exit_saved {
+            self.exit_saved = true;
+            self.state.save_on_exit();
+        }
+    }
+
+    fn begin_fast_quit(&mut self, ctx: &egui::Context) {
+        self.force_quit.store(true, Ordering::SeqCst);
+        self._tray = None;
+        if let Some(hwnd) = ensure_hwnd(&self.hwnd) {
+            unsafe {
+                if IsWindowVisible(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+            }
+        }
+        self.save_on_exit_once();
+        self.state.hid.request_shutdown();
+        ctx.send_viewport_cmd(ViewportCommand::Close);
     }
 }
 
@@ -249,6 +361,7 @@ fn setup_tray(
     ctx: &egui::Context,
     tray_tx: mpsc::Sender<TrayAction>,
     force_quit: Arc<AtomicBool>,
+    tray_hidden: Arc<AtomicBool>,
     hwnd_atom: Arc<AtomicIsize>,
 ) -> Option<TrayIcon> {
     let (rgba, w, h) = theme::generate_app_icon_rgba();
@@ -267,6 +380,7 @@ fn setup_tray(
 
     let ctx_click = ctx.clone();
     let tx_click = tray_tx.clone();
+    let hidden_click = tray_hidden.clone();
     let hwnd_click = hwnd_atom.clone();
     TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
         let should_open = matches!(
@@ -282,24 +396,27 @@ fn setup_tray(
         );
         if should_open {
             let _ = tx_click.send(TrayAction::Show);
-            win32_show_and_focus(&hwnd_click, &ctx_click);
+            win32_show_and_focus(&hwnd_click, &hidden_click, &ctx_click);
         }
     }));
 
     let ctx_menu = ctx.clone();
     let tx_menu = tray_tx;
     let fq = force_quit;
+    let hidden_menu = tray_hidden;
     let hwnd_menu = hwnd_atom;
     MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
         if ev.id == id_show {
             let _ = tx_menu.send(TrayAction::Show);
-            win32_show_and_focus(&hwnd_menu, &ctx_menu);
+            win32_show_and_focus(&hwnd_menu, &hidden_menu, &ctx_menu);
         } else if ev.id == id_quit {
             fq.store(true, Ordering::SeqCst);
             let _ = tx_menu.send(TrayAction::Quit);
             if let Some(hwnd) = ensure_hwnd(&hwnd_menu) {
                 unsafe {
-                    let _ = ShowWindow(hwnd, SW_SHOW);
+                    if IsWindowVisible(hwnd).as_bool() {
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                    }
                     let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
                 }
             }
@@ -322,6 +439,16 @@ impl eframe::App for AjazzyApp {
         if self.hwnd.load(Ordering::SeqCst) == 0 {
             if let Some(found) = hwnd_from_handle_provider(frame).or_else(find_app_hwnd) {
                 self.hwnd.store(found, Ordering::SeqCst);
+                let h = HWND(found as *mut std::ffi::c_void);
+                lock_fixed_window_style(h);
+                self.win11_rounded = apply_dwm_window_attributes(h, self.state.dark_mode);
+                self.applied_dwm_dark = Some(self.state.dark_mode);
+            }
+        }
+        if self.applied_dwm_dark != Some(self.state.dark_mode) {
+            if let Some(h) = ensure_hwnd(&self.hwnd) {
+                self.win11_rounded = apply_dwm_window_attributes(h, self.state.dark_mode);
+                self.applied_dwm_dark = Some(self.state.dark_mode);
             }
         }
 
@@ -336,8 +463,8 @@ impl eframe::App for AjazzyApp {
             if let Some(mon) = ctx.input(|i| i.viewport().monitor_size) {
                 self.initial_fit_attempts = 10;
                 let win = ctx.input(|i| i.screen_rect().size()) * ctx.zoom_factor();
-                let max_w = (mon.x * 0.90).max(640.0);
-                let max_h = (mon.y * 0.88).max(460.0);
+                let max_w = (mon.x * 0.94).max(760.0);
+                let max_h = (mon.y * 0.94).max(540.0);
                 if win.x > max_w || win.y > max_h {
                     ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
                         win.x.min(max_w),
@@ -358,12 +485,41 @@ impl eframe::App for AjazzyApp {
             ctx.set_zoom_factor(1.0);
         }
 
+        while let Ok(act) = self.tray_rx.try_recv() {
+            match act {
+                TrayAction::Show => {
+                    win32_show_and_focus(&self.hwnd, &self.tray_hidden, ctx);
+                }
+                TrayAction::Quit => {
+                    self.begin_fast_quit(ctx);
+                    return;
+                }
+            }
+        }
+
+        if self.force_quit.load(Ordering::SeqCst) {
+            self.begin_fast_quit(ctx);
+            return;
+        }
+
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.state.hide_to_tray_on_close
+            && !self.force_quit.load(Ordering::SeqCst)
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            win32_hide_to_tray(&self.hwnd, &self.tray_hidden, ctx);
+        }
+
+        let is_hidden_or_minimized = self.tray_hidden.load(Ordering::SeqCst)
+            || ctx.input(|i| i.viewport().minimized == Some(true));
+        self.state.set_in_tray(is_hidden_or_minimized);
         self.state.poll_background_events(ctx);
 
         if let Some(upd) = self.state.pending_update.take() {
             let _ = upd.version_label;
             self.force_quit.store(true, Ordering::SeqCst);
-            self.state.disconnect();
+            self.save_on_exit_once();
+            self.state.hid.request_shutdown();
             match updater::swap_and_spawn(&upd.current_exe, &upd.old_exe, &upd.new_exe) {
                 Ok(()) => {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -377,92 +533,281 @@ impl eframe::App for AjazzyApp {
             }
         }
 
-        while let Ok(act) = self.tray_rx.try_recv() {
-            match act {
-                TrayAction::Show => {
-                    win32_show_and_focus(&self.hwnd, ctx);
-                }
-                TrayAction::Quit => {
-                    self.force_quit.store(true, Ordering::SeqCst);
-                    self.state.disconnect();
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                }
-            }
+        if is_hidden_or_minimized {
+            return;
         }
 
-        if ctx.input(|i| i.viewport().close_requested())
-            && self.state.hide_to_tray_on_close
-            && !self.force_quit.load(Ordering::SeqCst)
-        {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            win32_hide_to_tray(&self.hwnd, ctx);
+        show_custom_titlebar(ctx, &self.state, &self.brand_icon_tex, &self.hwnd, &self.tray_hidden);
+        if self.tray_hidden.load(Ordering::SeqCst) {
+            self.state.set_in_tray(true);
+            return;
         }
-
-        show_sidebar(ctx, &mut self.state, &self.brand_icon_tex, &self.hwnd);
+        show_sidebar(ctx, &mut self.state);
         show_main_area(ctx, &mut self.state);
         show_toasts(ctx, &mut self.state);
+
+        let border_cr = if self.win11_rounded {
+            CornerRadius::same(8)
+        } else {
+            CornerRadius::ZERO
+        };
+
+        if self.splash.is_active() {
+            let ru = self.state.lang == Lang::Ru;
+            let splash_status = if self.state.connected {
+                let name = self
+                    .state
+                    .device_info
+                    .as_ref()
+                    .map(|d| d.product_name.as_str())
+                    .unwrap_or("AJAZZ AK820");
+                if ru {
+                    format!("Подключено: {name}")
+                } else {
+                    format!("Connected: {name}")
+                }
+            } else if self.state.scanning || self.state.startup_auto_connect_pending {
+                if ru {
+                    "Инициализация Win32 HID…".to_owned()
+                } else {
+                    "Initializing Win32 HID…".to_owned()
+                }
+            } else if ru {
+                "Готово к запуску".to_owned()
+            } else {
+                "Ready".to_owned()
+            };
+            self.splash.show(
+                ctx,
+                &self.splash_logo_tex,
+                &splash_status,
+                self.state.lang,
+                self.state.reduce_motion,
+                border_cr,
+            );
+        }
+
+        // Crisp 1px outer frame around our borderless window (rounded on Windows 11)
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::new("window_outer_border"),
+        ))
+        .rect_stroke(
+            ctx.screen_rect(),
+            border_cr,
+            Stroke::new(1.0_f32, line_2()),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        ground().to_normalized_gamma_f32()
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.state.disconnect();
+        self._tray = None;
+        self.save_on_exit_once();
+        self.state.hid.request_shutdown();
     }
 }
 
-fn show_sidebar(
+fn titlebar_ctrl_button(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    icon: Icon,
+    is_close: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(32.0, 26.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let id = ui.make_persistent_id(id_salt);
+    let hov = ui
+        .ctx()
+        .animate_bool_with_time(id.with("h"), resp.hovered(), 0.12);
+    let prs = ui
+        .ctx()
+        .animate_bool_with_time(id.with("p"), resp.is_pointer_button_down_on(), 0.06);
+    let draw_r = rect.shrink(prs * 0.6);
+
+    let p = palette();
+    let (fill, stroke_c, fg) = if is_close {
+        (
+            if hov > 0.01 {
+                lerp_color(p.surface, p.danger_bg, hov)
+            } else {
+                Color32::TRANSPARENT
+            },
+            if hov > 0.01 {
+                lerp_color(Color32::TRANSPARENT, p.danger_border, hov)
+            } else {
+                Color32::TRANSPARENT
+            },
+            lerp_color(p.ink_2, p.danger, hov),
+        )
+    } else {
+        (
+            if hov > 0.01 {
+                lerp_color(p.surface, p.surface_2, hov)
+            } else {
+                Color32::TRANSPARENT
+            },
+            if hov > 0.01 {
+                lerp_color(Color32::TRANSPARENT, p.line_2, hov)
+            } else {
+                Color32::TRANSPARENT
+            },
+            lerp_color(p.ink_2, p.ink, hov),
+        )
+    };
+
+    ui.painter().rect_filled(draw_r, CornerRadius::same(7), fill);
+    if hov > 0.01 {
+        ui.painter().rect_stroke(
+            draw_r,
+            CornerRadius::same(7),
+            Stroke::new(1.0_f32, stroke_c),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let ic_rect = Rect::from_center_size(draw_r.center(), Vec2::splat(13.0));
+    draw_icon(ui.painter(), ic_rect, icon, fg);
+    resp.on_hover_text(tooltip)
+}
+
+fn show_custom_titlebar(
     ctx: &egui::Context,
-    app: &mut AppState,
+    app: &AppState,
     brand_icon: &egui::TextureHandle,
     hwnd: &AtomicIsize,
+    tray_hidden: &AtomicBool,
 ) {
     let ru = app.lang == Lang::Ru;
-    let active_workspace = app.is_active_workspace();
-    let sidebar_w = (ctx.screen_rect().width() * 0.215).clamp(238.0, 260.0);
+    let screen = ctx.screen_rect();
 
-    egui::SidePanel::left("sidebar")
-        .resizable(false)
-        .exact_width(sidebar_w)
+    let p = palette();
+    egui::TopBottomPanel::top("custom_titlebar")
+        .exact_height(38.0)
         .show_separator_line(false)
         .frame(
             Frame::NONE
-                .fill(SURFACE)
+                .fill(p.surface)
+                .inner_margin(Margin::symmetric(12, 5)),
+        )
+        .show(ctx, |ui| {
+            let mut right_start = ui.max_rect().right() - 72.0;
+
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.add(
+                    egui::Image::new((brand_icon.id(), Vec2::splat(20.0)))
+                        .corner_radius(CornerRadius::same(5)),
+                );
+                ui.label(text_bold("AJAZZy", 13.5).color(p.ink));
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if titlebar_ctrl_button(
+                        ui,
+                        "tb_close_tray",
+                        Icon::Close,
+                        true,
+                        if ru { "Свернуть в трей" } else { "Minimize to Tray" },
+                    )
+                    .clicked()
+                    {
+                        win32_hide_to_tray(hwnd, tray_hidden, ctx);
+                    }
+                    let min_resp = titlebar_ctrl_button(
+                        ui,
+                        "tb_minimize",
+                        Icon::Minimize,
+                        false,
+                        if ru { "Свернуть" } else { "Minimize" },
+                    );
+                    if min_resp.clicked() {
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                    }
+                    right_start = min_resp.rect.left() - 8.0;
+                });
+            });
+
+            // Enable smooth dragging across the entire custom titlebar except window controls
+            let drag_rect = Rect::from_min_max(
+                Pos2::new(screen.left(), screen.top()),
+                Pos2::new(right_start.max(screen.left() + 40.0), screen.top() + 38.0),
+            );
+            let drag_resp = ui.interact(drag_rect, ui.id().with("tb_drag"), Sense::click_and_drag());
+            if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            }
+
+            // Crisp bottom border under the custom titlebar
+            ui.painter().line_segment(
+                [
+                    Pos2::new(screen.left(), screen.top() + 37.5),
+                    Pos2::new(screen.right(), screen.top() + 37.5),
+                ],
+                Stroke::new(1.0_f32, p.line),
+            );
+        });
+}
+
+fn compact_device_pill(
+    ui: &mut egui::Ui,
+    icon: Option<Icon>,
+    text: &str,
+    fill: Color32,
+    text_color: Color32,
+    border: Color32,
+) {
+    Frame::NONE
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, border))
+        .corner_radius(CornerRadius::same(99))
+        .inner_margin(Margin::symmetric(7, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if let Some(ic) = icon {
+                    ui_icon(ui, ic, 12.0, text_color);
+                }
+                ui.label(text_semibold(text, 11.5).color(text_color));
+            });
+        });
+}
+
+fn show_sidebar(ctx: &egui::Context, app: &mut AppState) {
+    let ru = app.lang == Lang::Ru;
+    let active_workspace = app.is_active_workspace();
+    let sidebar_w = (ctx.screen_rect().width() * 0.215).clamp(256.0, 276.0);
+    let inner_w = sidebar_w - 28.0;
+
+    let p = palette();
+    egui::SidePanel::left("sidebar")
+        .resizable(false)
+        .default_width(sidebar_w)
+        .width_range(sidebar_w..=sidebar_w)
+        .show_separator_line(false)
+        .frame(
+            Frame::NONE
+                .fill(p.surface)
                 .inner_margin(Margin::symmetric(14, 16)),
         )
         .show(ctx, |ui| {
-            // 1. .brand header with recognizable icon + title + EN/RU pill
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.add(
-                    egui::Image::new((brand_icon.id(), Vec2::splat(28.0)))
-                        .corner_radius(CornerRadius::same(7)),
-                );
-                ui.add(
-                    egui::Label::new(text_bold("AJAZZy", 17.0).color(INK)).truncate(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let lang_idx = if app.lang == Lang::En { 0 } else { 1 };
-                    if let Some(next) = sliding_segmented(
-                        ui,
-                        "sidebar_lang",
-                        lang_idx,
-                        &["EN", "RU"],
-                        true,
-                        false,
-                        app.reduce_motion,
-                    ) {
-                        app.lang = if next == 0 { Lang::En } else { Lang::Ru };
-                        app.save_prefs();
-                    }
-                });
-            });
-            ui.add_space(12.0);
-
-            // 2. .device mini-card
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
+            // 1. .device mini-card
             Frame::NONE
-                .fill(SURFACE_2)
-                .stroke(Stroke::new(1.0_f32, LINE))
+                .fill(p.surface_2)
+                .stroke(Stroke::new(1.0_f32, p.line))
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(10)
                 .show(ui, |ui| {
+                    let card_inner_w = (inner_w - 22.0).max(160.0);
+                    ui.set_width(card_inner_w);
+                    ui.set_max_width(card_inner_w);
                     let is_max = app.visual_model() == BoardVisualModel::Ak820MaxUltraHe;
                     let dev_name = app
                         .device_info
@@ -477,7 +822,7 @@ fn show_sidebar(
                         let (mini_r, _) = ui.allocate_exact_size(Vec2::new(46.0, 22.0), Sense::hover());
                         draw_mini_keyboard(ui.painter(), mini_r, is_max);
                         ui.add(
-                            egui::Label::new(text_semibold(dev_name, 13.0).color(INK))
+                            egui::Label::new(text_semibold(dev_name, 13.0).color(p.ink))
                                 .truncate(),
                         );
                     });
@@ -491,11 +836,11 @@ fn show_sidebar(
                             ui.painter().circle_filled(
                                 dot_r.center(),
                                 5.0,
-                                Color32::from_rgba_unmultiplied(0x1F, 0x8A, 0x4C, 45),
+                                Color32::from_rgba_unmultiplied(p.ok_dot.r(), p.ok_dot.g(), p.ok_dot.b(), 45),
                             );
-                            ui.painter().circle_filled(dot_r.center(), 3.2, OK_DOT);
+                            ui.painter().circle_filled(dot_r.center(), 3.2, p.ok_dot);
                         } else {
-                            ui.painter().circle_filled(dot_r.center(), 3.2, INK_3);
+                            ui.painter().circle_filled(dot_r.center(), 3.2, p.ink_3);
                         }
                         let status_lbl = if app.connected {
                             if ru { "Подключено" } else { "Connected" }
@@ -506,66 +851,95 @@ fn show_sidebar(
                         } else {
                             "Not connected"
                         };
-                        let status_max_w = (ui.available_width() - 36.0).max(56.0);
+                        let status_max_w = (card_inner_w - 8.0 - 5.0 - 5.0 - 28.0).max(56.0);
                         ui.allocate_ui_with_layout(
                             Vec2::new(status_max_w, 28.0),
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
                                 ui.add(
                                     egui::Label::new(
-                                        egui::RichText::new(status_lbl).size(12.5).color(INK_2),
+                                        egui::RichText::new(status_lbl).size(12.5).color(p.ink_2),
                                     )
                                     .truncate(),
                                 );
                             },
                         );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if app.connected {
-                                if icon_square_button(ui, "sb_unplug", Icon::Unplug, 28.0)
-                                    .on_hover_text(if ru { "Отключить" } else { "Disconnect" })
-                                    .clicked()
-                                {
-                                    app.disconnect();
-                                }
-                            } else if icon_square_button(ui, "sb_plug", Icon::Plug, 28.0)
-                                .on_hover_text(if ru { "Подключить" } else { "Connect" })
+                        if app.connected {
+                            if icon_square_button(ui, "sb_unplug", Icon::PowerOff, 28.0)
+                                .on_hover_text(if ru { "Отключить" } else { "Disconnect" })
                                 .clicked()
                             {
-                                app.auto_connect();
+                                app.disconnect();
                             }
-                        });
+                        } else if icon_square_button(ui, "sb_plug", Icon::Plug, 28.0)
+                            .on_hover_text(if ru { "Подключить" } else { "Connect" })
+                            .clicked()
+                        {
+                            app.auto_connect();
+                        }
                     });
 
-                    // HFD metadata pills (USB/2.4G + Battery + Sleep/Disconnect)
-                    if app.is_hfd() && active_workspace {
+                    // Device metadata pills (connection type + battery + polling rate + 2.4G status)
+                    if active_workspace {
                         ui.add_space(6.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::splat(4.0);
-                            if app.is_24g() {
-                                pill_badge_icon(ui, Some(Icon::Radio), "2.4G", SURFACE, INK_2, LINE);
-                                let bat = app.hfd_device_info.battery_level.min(100);
-                                let chg = app.hfd_device_info.charge_status != 0;
-                                let bat_txt = if bat == 0 && !chg {
-                                    "--%".to_owned()
+                            if app.is_hfd() {
+                                if app.is_24g() {
+                                    compact_device_pill(ui, Some(Icon::Radio), "2.4G", p.surface, p.ink_2, p.line);
+
+                                    let bat = app.hfd_device_info.battery_level.min(100);
+                                    let chg = app.hfd_device_info.charge_status != 0;
+                                    let bat_txt = if bat == 0 && !chg {
+                                        "--%".to_owned()
+                                    } else {
+                                        format!("{bat}%")
+                                    };
+                                    compact_device_pill(
+                                        ui,
+                                        Some(if chg { Icon::BatteryCharging } else { Icon::Battery }),
+                                        &bat_txt,
+                                        if chg { p.ok_bg } else { p.surface },
+                                        if chg { p.ok } else { p.ink_2 },
+                                        if chg { p.ok_border } else { p.line },
+                                    );
                                 } else {
-                                    format!("{bat}%")
+                                    compact_device_pill(ui, Some(Icon::Usb), "USB-C", p.surface, p.ink_2, p.line);
+                                }
+
+                                let hz = if app.is_24g() {
+                                    if app.he_profile.game_mode.wireless_report_rate > 0 {
+                                        app.he_profile.game_mode.wireless_report_rate
+                                    } else {
+                                        1000
+                                    }
+                                } else {
+                                    ak820_proto::hfd_protocol::hfd_report_rate_to_hz(
+                                        app.he_profile.game_mode.report_rate,
+                                    )
                                 };
-                                pill_badge_icon(
+                                compact_device_pill(
                                     ui,
-                                    Some(if chg { Icon::BatteryCharging } else { Icon::Battery }),
-                                    &bat_txt,
-                                    if chg { OK_BG } else { SURFACE },
-                                    if chg { OK } else { INK_2 },
-                                    if chg { OK_BORDER } else { LINE },
+                                    Some(Icon::Activity),
+                                    &format!("{hz} Hz"),
+                                    p.surface,
+                                    p.ink_2,
+                                    p.line,
                                 );
+
+                                if app.is_24g() && app.hfd_sleep_label == Some("sleeping") {
+                                    compact_device_pill(ui, Some(Icon::Moon), if ru { "Сон" } else { "Sleep" }, p.mustard_2, p.mustard_ink, p.mustard);
+                                }
+                                if app.is_24g() && app.hfd_24g_disconnected {
+                                    compact_device_pill(ui, Some(Icon::WifiOff), if ru { "Разрыв" } else { "Lost" }, p.danger_bg, p.danger, p.danger_border);
+                                }
                             } else {
-                                pill_badge_icon(ui, Some(Icon::Usb), "USB-C", SURFACE, INK_2, LINE);
-                            }
-                            if app.hfd_sleep_label == Some("sleeping") {
-                                pill_badge_icon(ui, Some(Icon::Moon), if ru { "Сон" } else { "Sleep" }, MUSTARD_2, MUSTARD_INK, MUSTARD);
-                            }
-                            if app.hfd_24g_disconnected {
-                                pill_badge_icon(ui, Some(Icon::WifiOff), if ru { "Разрыв" } else { "Lost" }, DANGER_BG, DANGER, DANGER_BORDER);
+                                compact_device_pill(ui, Some(Icon::Usb), "USB-C", p.surface, p.ink_2, p.line);
+                                let rate = POLLING_RATES
+                                    .get(app.ev_options.polling_rate as usize)
+                                    .copied()
+                                    .unwrap_or("1000 Hz");
+                                compact_device_pill(ui, Some(Icon::Activity), rate, p.surface, p.ink_2, p.line);
                             }
                         });
                     }
@@ -591,7 +965,7 @@ fn show_sidebar(
                 ]
             };
 
-            let nav_max_h = (ui.available_height() - 72.0).max(80.0);
+            let nav_max_h = (ui.available_height() - if app.demo_mode { 44.0 } else { 8.0 }).max(80.0);
             egui::ScrollArea::vertical()
                 .id_salt("sidebar_nav_scroll")
                 .max_height(nav_max_h)
@@ -604,7 +978,7 @@ fn show_sidebar(
                     // .nav__sep
                     ui.add_space(8.0);
                     let sep_r = ui.allocate_exact_size(Vec2::new((ui.available_width() - 16.0).max(40.0), 1.0), Sense::hover()).0;
-                    ui.painter().line_segment([sep_r.left_center(), sep_r.right_center()], Stroke::new(1.0_f32, LINE));
+                    ui.painter().line_segment([sep_r.left_center(), sep_r.right_center()], Stroke::new(1.0_f32, p.line));
                     ui.add_space(8.0);
 
                     if app.settings.enable_capture {
@@ -628,37 +1002,24 @@ fn show_sidebar(
                     );
                 });
 
-            // 4. .sidebar__foot tray/demo controls
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if btn(
-                        ui,
-                        Some(Icon::Minimize),
-                        if ru { "В трей" } else { "To Tray" },
-                        BtnKind::Ghost,
-                        30.0,
-                    )
-                    .clicked()
-                    {
-                        win32_hide_to_tray(hwnd, ctx);
-                    }
-                    if app.demo_mode {
-                        let next_model = if app.settings.demo_model == DemoModel::Ak820maxHe {
-                            DemoModel::Ak820
-                        } else {
-                            DemoModel::Ak820maxHe
-                        };
-                        let sw = if next_model == DemoModel::Ak820maxHe {
-                            "MAX HE"
-                        } else {
-                            "Classic"
-                        };
-                        if btn(ui, Some(Icon::RotateCw), sw, BtnKind::Outline, 30.0).clicked() {
-                            app.switch_demo_model(next_model);
-                        }
+            // 4. .sidebar__foot demo model switcher
+            if app.demo_mode {
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    let next_model = if app.settings.demo_model == DemoModel::Ak820maxHe {
+                        DemoModel::Ak820
+                    } else {
+                        DemoModel::Ak820maxHe
+                    };
+                    let sw = if next_model == DemoModel::Ak820maxHe {
+                        "MAX HE"
+                    } else {
+                        "Classic"
+                    };
+                    if btn(ui, Some(Icon::RotateCw), sw, BtnKind::Outline, 30.0).clicked() {
+                        app.switch_demo_model(next_model);
                     }
                 });
-            });
+            }
         });
 }
 
@@ -691,11 +1052,12 @@ fn sidebar_nav_button(
         0.0
     };
 
+    let p = palette();
     let draw_r = rect.shrink(prs * 0.6);
     let fill = if active {
-        MUSTARD_2
+        p.mustard_2
     } else if hov > 0.02 {
-        Color32::from_rgba_unmultiplied(SURFACE_2.r(), SURFACE_2.g(), SURFACE_2.b(), (hov * 255.0) as u8)
+        Color32::from_rgba_unmultiplied(p.surface_2.r(), p.surface_2.g(), p.surface_2.b(), (hov * 255.0) as u8)
     } else {
         Color32::TRANSPARENT
     };
@@ -713,20 +1075,20 @@ fn sidebar_nav_button(
         painter.rect_filled(
             bevel,
             CornerRadius::same(4),
-            Color32::from_rgba_unmultiplied(0xC9, 0x9D, 0x0F, 105),
+            Color32::from_rgba_unmultiplied(p.mustard_border.r(), p.mustard_border.g(), p.mustard_border.b(), 105),
         );
     }
 
     let alpha = if enabled { 255 } else { 115 };
     let text_col = if active {
-        INK
+        p.ink
     } else if hov > 0.05 {
-        lerp_color(INK_2, INK, hov)
+        lerp_color(p.ink_2, p.ink, hov)
     } else {
-        Color32::from_rgba_unmultiplied(INK_2.r(), INK_2.g(), INK_2.b(), alpha)
+        Color32::from_rgba_unmultiplied(p.ink_2.r(), p.ink_2.g(), p.ink_2.b(), alpha)
     };
     let icon_col = if active {
-        MUSTARD_INK
+        p.mustard_ink
     } else {
         text_col
     };
@@ -760,7 +1122,7 @@ fn show_main_area(ctx: &egui::Context, app: &mut AppState) {
     egui::CentralPanel::default()
         .frame(
             Frame::NONE
-                .fill(GROUND)
+                .fill(ground())
                 .inner_margin(Margin::symmetric(20, 16)),
         )
         .show(ctx, |ui| {
@@ -850,13 +1212,14 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
                         },
                         24.0,
                     )
-                    .color(INK),
+                    .color(palette().ink),
                 )
                 .wrap(),
             );
             ui.add_space(10.0);
 
             // .connect__steps numbered circles 1 & 2
+            let p = palette();
             ui.vertical(|ui| {
                 ui.set_max_width(ui.available_width().min(540.0));
                 let steps = [
@@ -882,16 +1245,16 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
                 for (num, ic, txt) in steps {
                     ui.horizontal(|ui| {
                         let (b_rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-                        ui.painter().circle_filled(b_rect.center(), 11.0, INK);
+                        ui.painter().circle_filled(b_rect.center(), 11.0, p.ink);
                         ui.painter().text(
                             b_rect.center(),
                             egui::Align2::CENTER_CENTER,
                             num.to_string(),
                             font_semibold(12.0),
-                            Color32::WHITE,
+                            p.surface,
                         );
-                        ui_icon(ui, ic, 15.0, INK_2);
-                        ui.add(egui::Label::new(egui::RichText::new(txt).size(14.0).color(INK_2)).wrap());
+                        ui_icon(ui, ic, 15.0, p.ink_2);
+                        ui.add(egui::Label::new(egui::RichText::new(txt).size(14.0).color(p.ink_2)).wrap());
                     });
                 }
             });
@@ -934,7 +1297,7 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
 
             // .connect__demo-model pill switcher
             ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new(if ru { "Модель в демо:" } else { "Demo model:" }).size(13.5).color(INK_2));
+                ui.label(egui::RichText::new(if ru { "Модель в демо:" } else { "Demo model:" }).size(13.5).color(palette().ink_2));
                 let cur_idx = if app.settings.demo_model == DemoModel::Ak820maxHe { 0 } else { 1 };
                 if let Some(next) = sliding_segmented(
                     ui,
@@ -956,9 +1319,10 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
             // Detected HID Interfaces list (if any found)
             if !app.scan_choices.is_empty() {
                 ui.add_space(12.0);
+                let p = palette();
                 card_frame().show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui_icon(ui, Icon::Usb, 15.0, MUSTARD_INK);
+                        ui_icon(ui, Icon::Usb, 15.0, p.mustard_ink);
                         ui.label(
                             text_semibold(
                                 if ru {
@@ -968,7 +1332,7 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
                                 },
                                 14.5,
                             )
-                            .color(INK),
+                            .color(p.ink),
                         );
                     });
                     ui.add_space(6.0);
@@ -978,7 +1342,7 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
                         subtle_card_frame().show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 ui.vertical(|ui| {
-                                    ui.add(egui::Label::new(text_semibold(&info.product_name, 13.5).color(INK)).wrap());
+                                    ui.add(egui::Label::new(text_semibold(&info.product_name, 13.5).color(p.ink)).wrap());
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(format!(
@@ -995,7 +1359,7 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
                                             ))
                                             .monospace()
                                             .size(12.0)
-                                            .color(INK_2),
+                                            .color(p.ink_2),
                                         )
                                         .wrap(),
                                     );
@@ -1012,6 +1376,7 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
 
             // Collapsible .trouble accordion
             ui.add_space(10.0);
+            let p = palette();
             ui.horizontal(|ui| {
                 let resp = ui.add(
                     egui::Button::new(
@@ -1019,7 +1384,7 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
                             if ru { "Клавиатура не находится?" } else { "Keyboard not showing up?" },
                             13.5,
                         )
-                        .color(INK_2),
+                        .color(p.ink_2),
                     )
                     .fill(Color32::TRANSPARENT)
                     .stroke(Stroke::NONE),
@@ -1029,7 +1394,7 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
                     ui.painter(),
                     ic_r,
                     if app.trouble_open { Icon::ArrowUp } else { Icon::ChevronDown },
-                    INK_2,
+                    p.ink_2,
                 );
                 if resp.clicked() {
                     app.trouble_open = !app.trouble_open;
@@ -1051,7 +1416,7 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
                         ]
                     };
                     for tip in tips {
-                        ui.add(egui::Label::new(egui::RichText::new(format!("•  {tip}")).size(13.0).color(INK_2)).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(format!("•  {tip}")).size(13.0).color(p.ink_2)).wrap());
                     }
                 });
             }
@@ -1061,6 +1426,7 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
 
 /// Shared `.topbar` stage header rendered directly above interactive BoardRender panels.
 pub fn show_stage_topbar(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
+    let p = palette();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);
         if app.connected {
@@ -1068,18 +1434,18 @@ pub fn show_stage_topbar(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                 ui,
                 Some(Icon::CircleCheck),
                 if ru { "Подключено" } else { "Connected" },
-                OK_BG,
-                OK,
-                OK_BORDER,
+                p.ok_bg,
+                p.ok,
+                p.ok_border,
             );
         } else {
             pill_badge_icon(
                 ui,
                 Some(Icon::Play),
                 if ru { "Демо-режим" } else { "Demo Mode" },
-                MUSTARD_2,
-                MUSTARD_INK,
-                MUSTARD,
+                p.mustard_2,
+                p.mustard_ink,
+                p.mustard,
             );
         }
 
@@ -1088,20 +1454,20 @@ pub fn show_stage_topbar(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
             ProtocolFamilyResolved::Evision => "EVision",
             ProtocolFamilyResolved::Sonix => "Sonix",
         };
-        pill_badge_icon(ui, None, fam_lbl, SURFACE, INK_2, LINE);
+        pill_badge_icon(ui, None, fam_lbl, p.surface, p.ink_2, p.line);
 
         if app.is_hfd() {
             let l = &app.he_profile.lighting;
             let mode_txt = translate_hfd_mode_name(app.lang, l.mode, None);
             let hex = format!("#{:02X}{:02X}{:02X}", l.red, l.green, l.blue);
-            pill_badge_icon(ui, Some(Icon::Lightbulb), &format!("{mode_txt} · {hex}"), SURFACE, INK_2, LINE);
+            pill_badge_icon(ui, Some(Icon::Lightbulb), &format!("{mode_txt} · {hex}"), p.surface, p.ink_2, p.line);
             let hz = ak820_proto::hfd_protocol::hfd_report_rate_to_hz(app.he_profile.game_mode.report_rate);
-            pill_badge_icon(ui, None, &format!("{hz} Hz"), SURFACE, INK_2, LINE);
+            pill_badge_icon(ui, None, &format!("{hz} Hz"), p.surface, p.ink_2, p.line);
         } else {
             let l = &app.ev_lighting;
             let mode_txt = mode_name(l.mode, &app.settings.modes);
             let hex = format!("#{:02X}{:02X}{:02X}", l.r, l.g, l.b);
-            pill_badge_icon(ui, Some(Icon::Lightbulb), &format!("{mode_txt} · {hex}"), SURFACE, INK_2, LINE);
+            pill_badge_icon(ui, Some(Icon::Lightbulb), &format!("{mode_txt} · {hex}"), p.surface, p.ink_2, p.line);
         }
 
         let snd_lbl = if ru {
@@ -1111,32 +1477,44 @@ pub fn show_stage_topbar(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
         } else {
             "Key sound"
         };
-        let fill = if app.key_sound { MUSTARD_2 } else { SURFACE };
-        let border = if app.key_sound { Color32::from_rgb(0xEC, 0xD6, 0x8A) } else { LINE };
-        let col = if app.key_sound { MUSTARD_INK } else { INK_2 };
-        let resp = ui.add(
-            egui::Button::new(text_semibold(snd_lbl, 12.0).color(col))
-                .fill(fill)
-                .stroke(Stroke::new(1.0_f32, border))
-                .corner_radius(CornerRadius::same(99))
-                .min_size(Vec2::new(0.0, 26.0)),
-        );
+        let fill = if app.key_sound { p.mustard_2 } else { p.surface };
+        let border = if app.key_sound { p.mustard_tile_border } else { p.line };
+        let col = if app.key_sound { p.mustard_ink } else { p.ink_2 };
+        let font = font_semibold(12.0);
+        let galley = ui.painter().layout_no_wrap(snd_lbl.to_owned(), font.clone(), col);
+        let desired = Vec2::new(galley.size().x + 42.0, 26.0);
+        let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
+        ui.painter().rect_filled(rect, CornerRadius::same(99), fill);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(99),
+            Stroke::new(1.0_f32, border),
+            egui::StrokeKind::Inside,
+        );
+        let ic_rect = Rect::from_center_size(Pos2::new(rect.left() + 15.0, rect.center().y), Vec2::splat(13.5));
+        draw_icon(
+            ui.painter(),
+            ic_rect,
+            if app.key_sound { Icon::VolumeOn } else { Icon::VolumeOff },
+            col,
+        );
+        ui.painter().text(
+            Pos2::new(rect.left() + 27.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            snd_lbl,
+            font,
+            col,
+        );
         if resp.clicked() {
-            app.key_sound = !app.key_sound;
+            app.set_key_sound(!app.key_sound);
             if app.key_sound {
                 app.thock.play_thock();
             }
             app.save_prefs();
         }
-        ui_icon(
-            ui,
-            if app.key_sound { Icon::VolumeOn } else { Icon::VolumeOff },
-            14.0,
-            col,
-        );
     });
     ui.add_space(6.0);
 }
@@ -1176,9 +1554,10 @@ fn show_toasts(ctx: &egui::Context, app: &mut AppState) {
                         ctx.request_repaint_after(Duration::from_millis(150));
                     }
 
-                    let border = if t.is_error { DANGER_BORDER } else { LINE };
+                    let p = palette();
+                    let border = if t.is_error { p.danger_border } else { p.line };
                     let resp = Frame::NONE
-                        .fill(SURFACE)
+                        .fill(p.surface)
                         .stroke(Stroke::new(1.0_f32, border))
                         .corner_radius(CornerRadius::same(12))
                         .shadow(panel_shadow())
@@ -1186,24 +1565,24 @@ fn show_toasts(ctx: &egui::Context, app: &mut AppState) {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 let (ic, ic_col) = if t.is_error {
-                                    (Icon::CircleAlert, DANGER)
+                                    (Icon::CircleAlert, p.danger)
                                 } else {
-                                    (Icon::CircleCheck, OK_DOT)
+                                    (Icon::CircleCheck, p.ok_dot)
                                 };
                                 ui_icon(ui, ic, 18.0, ic_col);
                                 ui.vertical(|ui| {
                                     ui.set_width((toast_w - 86.0).max(120.0));
-                                    ui.label(text_semibold(&t.title, 13.5).color(INK));
+                                    ui.label(text_semibold(&t.title, 13.5).color(p.ink));
                                     if let Some(det) = &t.detail {
-                                        ui.label(egui::RichText::new(det).size(12.5).color(INK_2));
+                                        ui.label(egui::RichText::new(det).size(12.5).color(p.ink_2));
                                     }
                                 });
                                 let close_r = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
                                 if close_r.1.hovered() {
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                    ui.painter().rect_filled(close_r.0, CornerRadius::same(5), SURFACE_2);
+                                    ui.painter().rect_filled(close_r.0, CornerRadius::same(5), p.surface_2);
                                 }
-                                draw_icon(ui.painter(), close_r.0.shrink(4.0), Icon::Close, INK_3);
+                                draw_icon(ui.painter(), close_r.0.shrink(4.0), Icon::Close, p.ink_3);
                                 if close_r.1.clicked() {
                                     dismiss_id = Some(t.id);
                                 }
@@ -1220,7 +1599,7 @@ fn show_toasts(ctx: &egui::Context, app: &mut AppState) {
                                 resp.rect.bottom() - 0.8,
                             ),
                         );
-                        ui.painter().rect_filled(bar_r, CornerRadius::same(2), MUSTARD);
+                        ui.painter().rect_filled(bar_r, CornerRadius::same(2), p.mustard);
                     }
                 }
             });
@@ -1229,7 +1608,6 @@ fn show_toasts(ctx: &egui::Context, app: &mut AppState) {
     if let Some(id) = dismiss_id {
         app.toasts.retain(|t| t.id != id);
     }
-    let _ = WARN;
 }
 
 fn main() {
@@ -1242,8 +1620,10 @@ fn main() {
     let (rgba, w, h) = theme::generate_app_icon_rgba();
     let viewport = egui::ViewportBuilder::default()
         .with_title(&app_title)
-        .with_inner_size([1120.0, 720.0])
-        .with_min_inner_size([640.0, 460.0])
+        .with_inner_size([1400.0, 960.0])
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_maximize_button(false)
         .with_icon(egui::IconData {
             rgba,
             width: w,

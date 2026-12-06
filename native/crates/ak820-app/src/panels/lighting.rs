@@ -11,9 +11,8 @@ use crate::color_picker::color_picker;
 use crate::icons::{evision_mode_icon, hfd_mode_icon, ui_icon, Icon};
 use crate::panels::{card_heading, field_label, text_semibold};
 use crate::theme::{
-    btn, card_frame, effect_tile, pill_badge_icon, primary_button, sliding_icon_segmented,
-    sliding_segmented, toggle_switch, BtnKind, INK, INK_2, LINE, OK, OK_BG, OK_BORDER,
-    SURFACE_2, WARN, WARN_BG, WARN_BORDER,
+    btn, card_frame, effect_tile, palette, pill_badge_icon, sliding_icon_segmented,
+    sliding_segmented, toggle_switch, BtnKind,
 };
 
 pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
@@ -37,7 +36,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
         reduce_motion: app.reduce_motion,
         selected_id: None,
         marked_ids: &[],
-        per_key_colors: per_key.as_ref(),
+        per_key_colors: per_key,
         sub_labels: None,
         badges: None,
         calibrated_ids: None,
@@ -60,7 +59,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
         }
     });
 
-    ui.add_space(12.0);
+    ui.add_space(18.0);
 
     if app.is_hfd() {
         show_hfd_lighting(ui, app, ru);
@@ -109,8 +108,9 @@ fn split_lighting_columns(
 }
 
 fn draw_effect_header(ui: &mut egui::Ui, ru: bool, mode_count: usize) {
+    let p = palette();
     ui.horizontal(|ui| {
-        ui_icon(ui, Icon::Sparkles, 16.0, INK);
+        ui_icon(ui, Icon::Sparkles, 16.0, p.ink);
         card_heading(ui, if ru { "Эффект" } else { "Effect" });
         ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(
@@ -120,7 +120,7 @@ fn draw_effect_header(ui: &mut egui::Ui, ru: bool, mode_count: usize) {
                     format!("{mode_count} modes")
                 })
                 .size(12.5)
-                .color(INK_2),
+                .color(p.ink_2),
             );
         });
     });
@@ -137,7 +137,7 @@ fn draw_colour_header(ui: &mut egui::Ui, ru: bool, random_active: bool) {
                         if ru { "Случайный активен" } else { "Random active" },
                         12.5,
                     )
-                    .color(INK_2),
+                    .color(palette().ink_2),
                 );
             });
         }
@@ -223,72 +223,134 @@ fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                     ui.add_space(12.0);
                     ui.separator();
                     ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        field_label(ui, if ru { "Профили" } else { "Profiles" });
-                        for prof in app.he_profiles.iter().take(3).cloned().collect::<Vec<_>>() {
-                            let dot = Color32::from_rgb(
-                                prof.lighting.red,
-                                prof.lighting.green,
-                                prof.lighting.blue,
-                            );
-                            let chip_resp = ui.add(
-                                egui::Button::new(
-                                    text_semibold(format!("   {}", prof.name), 12.5).color(INK),
-                                )
-                                .fill(SURFACE_2)
-                                .stroke(Stroke::new(1.0_f32, LINE))
-                                .corner_radius(CornerRadius::same(99)),
-                            );
-                            let dot_pos =
-                                egui::pos2(chip_resp.rect.left() + 11.0, chip_resp.rect.center().y);
-                            ui.painter().circle_filled(dot_pos, 4.5, dot);
-                            if chip_resp.clicked() {
-                                app.he_profile.lighting = prof.lighting;
-                                app.mark_hfd_led_dirty();
+                    if inner_w >= 520.0 {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            field_label(ui, if ru { "Профили" } else { "Profiles" });
+                            ui.add_space(2.0);
+                            let p = palette();
+                            for prof in app.he_profiles.iter().take(2).cloned().collect::<Vec<_>>() {
+                                let dot = Color32::from_rgb(
+                                    prof.lighting.red,
+                                    prof.lighting.green,
+                                    prof.lighting.blue,
+                                );
+                                let chip_resp = ui.add(
+                                    egui::Button::new(
+                                        text_semibold(format!("   {}", prof.name), 12.5).color(p.ink),
+                                    )
+                                    .fill(p.surface_2)
+                                    .stroke(Stroke::new(1.0_f32, p.line))
+                                    .corner_radius(CornerRadius::same(99))
+                                    .min_size(Vec2::new(0.0, 30.0)),
+                                );
+                                let dot_pos =
+                                    egui::pos2(chip_resp.rect.left() + 11.0, chip_resp.rect.center().y);
+                                ui.painter().circle_filled(dot_pos, 4.5, dot);
+                                if chip_resp.clicked() {
+                                    app.he_profile.lighting = prof.lighting;
+                                    app.mark_hfd_led_dirty();
+                                }
                             }
-                        }
-                        if btn(
-                            ui,
-                            Some(Icon::Layers),
-                            if ru { "Сохранить текущий" } else { "Save current" },
-                            BtnKind::Outline,
-                            30.0,
-                        )
-                        .clicked()
-                        {
-                            app.set_tab(TabId::Profiles);
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if primary_button(
-                            ui,
-                            if ru { "Применить сейчас" } else { "Apply Now" },
-                        )
-                        .clicked()
-                        {
-                            app.apply_hfd_led_now();
-                        }
-                        if app.hfd_led_dirty_at.is_some() {
-                            pill_badge_icon(
+                            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                if btn(
+                                    ui,
+                                    Some(Icon::Check),
+                                    if ru { "Применить сейчас" } else { "Apply Now" },
+                                    BtnKind::Primary,
+                                    30.0,
+                                )
+                                .clicked()
+                                {
+                                    app.apply_hfd_led_now();
+                                }
+                                if btn(
+                                    ui,
+                                    Some(Icon::Layers),
+                                    if ru { "Сохранить текущий" } else { "Save current" },
+                                    BtnKind::Outline,
+                                    30.0,
+                                )
+                                .clicked()
+                                {
+                                    app.set_tab(TabId::Profiles);
+                                }
+                                if app.hfd_led_dirty_at.is_some() {
+                                    pill_badge_icon(
+                                        ui,
+                                        Some(Icon::RotateCw),
+                                        if ru { "Отправка…" } else { "Applying…" },
+                                        p.warn_bg,
+                                        p.warn,
+                                        p.warn_border,
+                                    );
+                                }
+                            });
+                        });
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                            field_label(ui, if ru { "Профили" } else { "Profiles" });
+                            let p = palette();
+                            for prof in app.he_profiles.iter().take(2).cloned().collect::<Vec<_>>() {
+                                let dot = Color32::from_rgb(
+                                    prof.lighting.red,
+                                    prof.lighting.green,
+                                    prof.lighting.blue,
+                                );
+                                let chip_resp = ui.add(
+                                    egui::Button::new(
+                                        text_semibold(format!("   {}", prof.name), 12.5).color(p.ink),
+                                    )
+                                    .fill(p.surface_2)
+                                    .stroke(Stroke::new(1.0_f32, p.line))
+                                    .corner_radius(CornerRadius::same(99))
+                                    .min_size(Vec2::new(0.0, 30.0)),
+                                );
+                                let dot_pos =
+                                    egui::pos2(chip_resp.rect.left() + 11.0, chip_resp.rect.center().y);
+                                ui.painter().circle_filled(dot_pos, 4.5, dot);
+                                if chip_resp.clicked() {
+                                    app.he_profile.lighting = prof.lighting;
+                                    app.mark_hfd_led_dirty();
+                                }
+                            }
+                            ui.add_space(12.0);
+                            if btn(
                                 ui,
-                                Some(Icon::RotateCw),
-                                if ru { "Отправка…" } else { "Applying…" },
-                                WARN_BG,
-                                WARN,
-                                WARN_BORDER,
-                            );
-                        } else if app.connected {
-                            pill_badge_icon(
+                                Some(Icon::Layers),
+                                if ru { "Сохранить текущий" } else { "Save current" },
+                                BtnKind::Outline,
+                                30.0,
+                            )
+                            .clicked()
+                            {
+                                app.set_tab(TabId::Profiles);
+                            }
+                            if btn(
                                 ui,
-                                Some(Icon::CircleCheck),
-                                if ru { "Синхронизировано" } else { "Synced" },
-                                OK_BG,
-                                OK,
-                                OK_BORDER,
-                            );
-                        }
-                    });
+                                Some(Icon::Check),
+                                if ru { "Применить сейчас" } else { "Apply Now" },
+                                BtnKind::Primary,
+                                30.0,
+                            )
+                            .clicked()
+                            {
+                                app.apply_hfd_led_now();
+                            }
+                            if app.hfd_led_dirty_at.is_some() {
+                                pill_badge_icon(
+                                    ui,
+                                    Some(Icon::RotateCw),
+                                    if ru { "Отправка…" } else { "Applying…" },
+                                    p.warn_bg,
+                                    p.warn,
+                                    p.warn_border,
+                                );
+                            }
+                        });
+                    }
                 });
             },
         |ui, app, controls_w| {
@@ -417,7 +479,8 @@ fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                             app.he_profile.lighting.color_mode = if rainbow { 1 } else { 0 };
                             dirty = true;
                         }
-                        ui_icon(ui, Icon::Shuffle, 14.0, INK_2);
+                        let p = palette();
+                        ui_icon(ui, Icon::Shuffle, 14.0, p.ink_2);
                         ui.label(
                             egui::RichText::new(if ru {
                                 "Случайный цвет"
@@ -425,7 +488,7 @@ fn show_hfd_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                                 "Random colours"
                             })
                             .size(14.0)
-                            .color(INK),
+                            .color(p.ink),
                         );
                     });
 
@@ -518,94 +581,173 @@ fn show_evision_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                     ui.add_space(12.0);
                     ui.separator();
                     ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        field_label(ui, if ru { "Профили" } else { "Profiles" });
-                        for prof in app.ev_profiles.iter().take(4).cloned().collect::<Vec<_>>() {
-                            let dot = Color32::from_rgb(prof.r, prof.g, prof.b);
-                            let chip_resp = ui.add(
-                                egui::Button::new(
-                                    text_semibold(format!("   {}", prof.name), 12.5).color(INK),
+                    if inner_w >= 520.0 {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            field_label(ui, if ru { "Профили" } else { "Profiles" });
+                            ui.add_space(2.0);
+                            let p = palette();
+                            for prof in app.ev_profiles.iter().take(2).cloned().collect::<Vec<_>>() {
+                                let dot = Color32::from_rgb(prof.r, prof.g, prof.b);
+                                let chip_resp = ui.add(
+                                    egui::Button::new(
+                                        text_semibold(format!("   {}", prof.name), 12.5).color(p.ink),
+                                    )
+                                    .fill(p.surface_2)
+                                    .stroke(Stroke::new(1.0_f32, p.line))
+                                    .corner_radius(CornerRadius::same(99))
+                                    .min_size(Vec2::new(0.0, 30.0)),
+                                );
+                                let dot_pos =
+                                    egui::pos2(chip_resp.rect.left() + 11.0, chip_resp.rect.center().y);
+                                ui.painter().circle_filled(dot_pos, 4.5, dot);
+                                if chip_resp.clicked() {
+                                    app.ev_lighting = prof.lighting();
+                                    if app.connected {
+                                        app.hid.send(HidCommand::ApplyEvisionLighting {
+                                            lighting: app.ev_lighting,
+                                            family: app.family,
+                                            report_id_mode: app.settings.report_id_mode,
+                                        });
+                                    }
+                                }
+                            }
+                            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let apply_lbl = if ru {
+                                    "Применить сейчас"
+                                } else {
+                                    "Apply Now"
+                                };
+                                if btn(ui, Some(Icon::Check), apply_lbl, BtnKind::Primary, 30.0)
+                                    .clicked()
+                                    || apply_shortcut
+                                {
+                                    if app.connected {
+                                        app.busy = Some("lighting".to_owned());
+                                        app.hid.send(HidCommand::ApplyEvisionLighting {
+                                            lighting: app.ev_lighting,
+                                            family: app.family,
+                                            report_id_mode: app.settings.report_id_mode,
+                                        });
+                                    } else {
+                                        app.ev_applied_lighting = app.ev_lighting;
+                                        app.notify(
+                                            if ru {
+                                                "Превью обновлено (демо)"
+                                            } else {
+                                                "Demo lighting updated"
+                                            },
+                                            false,
+                                        );
+                                    }
+                                }
+                                if btn(
+                                    ui,
+                                    Some(Icon::Layers),
+                                    if ru { "Сохранить текущий" } else { "Save current" },
+                                    BtnKind::Outline,
+                                    30.0,
                                 )
-                                .fill(SURFACE_2)
-                                .stroke(Stroke::new(1.0_f32, LINE))
-                                .corner_radius(CornerRadius::same(99)),
-                            );
-                            let dot_pos =
-                                egui::pos2(chip_resp.rect.left() + 11.0, chip_resp.rect.center().y);
-                            ui.painter().circle_filled(dot_pos, 4.5, dot);
-                            if chip_resp.clicked() {
-                                app.ev_lighting = prof.lighting();
+                                .clicked()
+                                {
+                                    app.set_tab(TabId::Profiles);
+                                }
+                                if dirty {
+                                    pill_badge_icon(
+                                        ui,
+                                        Some(Icon::CircleAlert),
+                                        if ru { "Не применено" } else { "Pending" },
+                                        p.warn_bg,
+                                        p.warn,
+                                        p.warn_border,
+                                    );
+                                }
+                            });
+                        });
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                            field_label(ui, if ru { "Профили" } else { "Profiles" });
+                            let p = palette();
+                            for prof in app.ev_profiles.iter().take(2).cloned().collect::<Vec<_>>() {
+                                let dot = Color32::from_rgb(prof.r, prof.g, prof.b);
+                                let chip_resp = ui.add(
+                                    egui::Button::new(
+                                        text_semibold(format!("   {}", prof.name), 12.5).color(p.ink),
+                                    )
+                                    .fill(p.surface_2)
+                                    .stroke(Stroke::new(1.0_f32, p.line))
+                                    .corner_radius(CornerRadius::same(99))
+                                    .min_size(Vec2::new(0.0, 30.0)),
+                                );
+                                let dot_pos =
+                                    egui::pos2(chip_resp.rect.left() + 11.0, chip_resp.rect.center().y);
+                                ui.painter().circle_filled(dot_pos, 4.5, dot);
+                                if chip_resp.clicked() {
+                                    app.ev_lighting = prof.lighting();
+                                    if app.connected {
+                                        app.hid.send(HidCommand::ApplyEvisionLighting {
+                                            lighting: app.ev_lighting,
+                                            family: app.family,
+                                            report_id_mode: app.settings.report_id_mode,
+                                        });
+                                    }
+                                }
+                            }
+                            ui.add_space(12.0);
+                            if btn(
+                                ui,
+                                Some(Icon::Layers),
+                                if ru { "Сохранить текущий" } else { "Save current" },
+                                BtnKind::Outline,
+                                30.0,
+                            )
+                            .clicked()
+                            {
+                                app.set_tab(TabId::Profiles);
+                            }
+                            let apply_lbl = if ru {
+                                "Применить сейчас"
+                            } else {
+                                "Apply Now"
+                            };
+                            if btn(ui, Some(Icon::Check), apply_lbl, BtnKind::Primary, 30.0)
+                                .clicked()
+                                || apply_shortcut
+                            {
                                 if app.connected {
+                                    app.busy = Some("lighting".to_owned());
                                     app.hid.send(HidCommand::ApplyEvisionLighting {
                                         lighting: app.ev_lighting,
                                         family: app.family,
                                         report_id_mode: app.settings.report_id_mode,
                                     });
+                                } else {
+                                    app.ev_applied_lighting = app.ev_lighting;
+                                    app.notify(
+                                        if ru {
+                                            "Превью обновлено (демо)"
+                                        } else {
+                                            "Demo lighting updated"
+                                        },
+                                        false,
+                                    );
                                 }
                             }
-                        }
-                        if btn(
-                            ui,
-                            Some(Icon::Layers),
-                            if ru { "Сохранить текущий" } else { "Save current" },
-                            BtnKind::Outline,
-                            30.0,
-                        )
-                        .clicked()
-                        {
-                            app.set_tab(TabId::Profiles);
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        let apply_lbl = if ru {
-                            "Применить (Ctrl+Enter)"
-                        } else {
-                            "Apply Lighting (Ctrl+Enter)"
-                        };
-                        if btn(ui, Some(Icon::Check), apply_lbl, BtnKind::Primary, 36.0)
-                            .clicked()
-                            || apply_shortcut
-                        {
-                            if app.connected {
-                                app.busy = Some("lighting".to_owned());
-                                app.hid.send(HidCommand::ApplyEvisionLighting {
-                                    lighting: app.ev_lighting,
-                                    family: app.family,
-                                    report_id_mode: app.settings.report_id_mode,
-                                });
-                            } else {
-                                app.ev_applied_lighting = app.ev_lighting;
-                                app.notify(
-                                    if ru {
-                                        "Превью обновлено (демо)"
-                                    } else {
-                                        "Demo lighting updated"
-                                    },
-                                    false,
+                            if dirty {
+                                let p = palette();
+                                pill_badge_icon(
+                                    ui,
+                                    Some(Icon::CircleAlert),
+                                    if ru { "Не применено" } else { "Pending" },
+                                    p.warn_bg,
+                                    p.warn,
+                                    p.warn_border,
                                 );
                             }
-                        }
-                        if dirty {
-                            pill_badge_icon(
-                                ui,
-                                Some(Icon::CircleAlert),
-                                if ru { "Не применено" } else { "Pending" },
-                                WARN_BG,
-                                WARN,
-                                WARN_BORDER,
-                            );
-                        } else {
-                            pill_badge_icon(
-                                ui,
-                                Some(Icon::CircleCheck),
-                                if ru { "Синхронизировано" } else { "Synced" },
-                                OK_BG,
-                                OK,
-                                OK_BORDER,
-                            );
-                        }
-                    });
+                        });
+                    }
                 });
         },
         |ui, app, controls_w| {
@@ -678,7 +820,8 @@ fn show_evision_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         toggle_switch(ui, &mut app.ev_lighting.rainbow);
-                        ui_icon(ui, Icon::Shuffle, 14.0, INK_2);
+                        let p = palette();
+                        ui_icon(ui, Icon::Shuffle, 14.0, p.ink_2);
                     ui.label(
                         egui::RichText::new(if ru {
                             "Случайный цвет"
@@ -686,7 +829,7 @@ fn show_evision_lighting(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                             "Random colours"
                         })
                         .size(14.0)
-                        .color(INK),
+                        .color(p.ink),
                     );
                 });
             });

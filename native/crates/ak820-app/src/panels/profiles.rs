@@ -7,8 +7,7 @@ use crate::app_state::{make_evision_profile, AppState};
 use crate::icons::{ui_icon, Icon};
 use crate::panels::{card_heading, muted_note, text_semibold};
 use crate::theme::{
-    btn, card_frame, pill_badge_icon, sliding_segmented, subtle_card_frame, BtnKind, INK,
-    MUSTARD, MUSTARD_2, MUSTARD_INK,
+    btn, card_frame, palette, pill_badge_icon, sliding_segmented, subtle_card_frame, BtnKind,
 };
 
 pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
@@ -23,7 +22,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
 fn show_hfd_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     card_frame().show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui_icon(ui, Icon::Layers, 16.0, MUSTARD_INK);
+            ui_icon(ui, Icon::Layers, 16.0, palette().mustard_ink);
             card_heading(
                 ui,
                 if ru { "Слоты памяти клавиатуры (Onboard)" } else { "Onboard Flash Profile Slots" },
@@ -54,7 +53,7 @@ fn show_hfd_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
 
     card_frame().show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui_icon(ui, Icon::Layers, 16.0, INK);
+            ui_icon(ui, Icon::Layers, 16.0, palette().ink);
             card_heading(
                 ui,
                 &format!(
@@ -76,7 +75,7 @@ fn show_hfd_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                                     app.hfd_led_dirty_at = None;
                                     app.hfd_game_mode_pending = 0;
                                     app.store.set_active_he_name(Some(&imported.name));
-                                    app.he_profile = imported.clone();
+                                    app.set_he_profile(imported.clone());
                                     app.he_profiles = app.store.add_he_profile(imported.clone());
                                     if app.connected {
                                         app.busy = Some("load_profile".to_owned());
@@ -162,11 +161,12 @@ fn show_hfd_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                     let chip_col = Color32::from_rgb(prof.lighting.red, prof.lighting.green, prof.lighting.blue);
                     let (sw_r, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
                     ui.painter().rect_filled(sw_r, egui::CornerRadius::same(5), chip_col);
+                    let p = palette();
                     ui.vertical(|ui| {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(text_semibold(&prof.name, 14.0).color(INK));
+                            ui.label(text_semibold(&prof.name, 14.0).color(p.ink));
                             if is_active {
-                                pill_badge_icon(ui, Some(Icon::Check), if ru { "Активный" } else { "Active" }, MUSTARD_2, MUSTARD_INK, MUSTARD);
+                                pill_badge_icon(ui, Some(Icon::Check), if ru { "Активный" } else { "Active" }, p.mustard_2, p.mustard_ink, p.mustard);
                             }
                         });
                         muted_note(
@@ -211,7 +211,7 @@ fn show_hfd_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
             app.hfd_led_dirty_at = None;
             app.hfd_game_mode_pending = 0;
             app.store.set_active_he_name(Some(&prof.name));
-            app.he_profile = prof.clone();
+            app.set_he_profile(prof.clone());
             if app.connected {
                 app.busy = Some("load_profile".to_owned());
                 app.hid.send(HidCommand::HfdLoadFullProfile {
@@ -228,9 +228,10 @@ fn show_hfd_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
 }
 
 fn show_evision_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
+    let p = palette();
     card_frame().show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui_icon(ui, Icon::Layers, 16.0, INK);
+            ui_icon(ui, Icon::Layers, 16.0, p.ink);
             card_heading(
                 ui,
                 &format!(
@@ -295,7 +296,7 @@ fn show_evision_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                     let swatch = Color32::from_rgb(prof.r, prof.g, prof.b);
                     let (sw_rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
                     ui.painter().rect_filled(sw_rect, egui::CornerRadius::same(5), swatch);
-                    ui.label(text_semibold(&prof.name, 14.0).color(INK));
+                    ui.label(text_semibold(&prof.name, 14.0).color(p.ink));
                     muted_note(ui, &format!("Mode {} • Br {}", prof.mode, prof.brightness));
                     if btn(ui, Some(Icon::Play), if ru { "Применить" } else { "Apply" }, BtnKind::Outline, 30.0).clicked() {
                         apply_prof = Some(prof.clone());

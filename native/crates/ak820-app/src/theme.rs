@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use eframe::egui::{
@@ -7,16 +8,147 @@ use eframe::egui::{
 
 use crate::icons::{draw_icon, Icon};
 
-pub const GROUND: Color32 = Color32::from_rgb(0xF2, 0xF2, 0xF0);
-pub const SURFACE: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-pub const SURFACE_2: Color32 = Color32::from_rgb(0xF7, 0xF7, 0xF5);
-pub const SURFACE_MUTED: Color32 = Color32::from_rgb(0xEC, 0xEC, 0xEA);
-pub const LINE: Color32 = Color32::from_rgb(0xE2, 0xE2, 0xDE);
-pub const LINE_2: Color32 = Color32::from_rgb(0xD1, 0xD1, 0xCC);
+#[derive(Debug, Clone, Copy)]
+pub struct Palette {
+    pub is_dark: bool,
+    pub ground: Color32,
+    pub surface: Color32,
+    pub surface_2: Color32,
+    pub surface_muted: Color32,
+    pub line: Color32,
+    pub line_2: Color32,
+    pub ink: Color32,
+    pub ink_2: Color32,
+    pub ink_3: Color32,
+    pub mustard: Color32,
+    pub mustard_hover: Color32,
+    pub mustard_border: Color32,
+    pub mustard_tile_border: Color32,
+    pub mustard_2: Color32,
+    pub mustard_ink: Color32,
+    pub ok: Color32,
+    pub ok_dot: Color32,
+    pub ok_bg: Color32,
+    pub ok_border: Color32,
+    pub warn: Color32,
+    pub warn_bg: Color32,
+    pub warn_border: Color32,
+    pub danger: Color32,
+    pub danger_bg: Color32,
+    pub danger_hover: Color32,
+    pub danger_border: Color32,
+    pub switch_off_track: Color32,
+    pub switch_thumb: Color32,
+    pub shadow_alpha: u8,
+    pub qc_fill: Color32,
+    pub qc_border: Color32,
+    pub qc_divider: Color32,
+    pub qc_pill_bg: Color32,
+    pub btn_primary_text: Color32,
+}
 
-pub const INK: Color32 = Color32::from_rgb(0x18, 0x19, 0x1B);
-pub const INK_2: Color32 = Color32::from_rgb(0x4A, 0x4E, 0x54);
-pub const INK_3: Color32 = Color32::from_rgb(0x5E, 0x62, 0x69);
+pub const LIGHT_PALETTE: Palette = Palette {
+    is_dark: false,
+    ground: Color32::from_rgb(0xF2, 0xF2, 0xF0),
+    surface: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    surface_2: Color32::from_rgb(0xF7, 0xF7, 0xF5),
+    surface_muted: Color32::from_rgb(0xEC, 0xEC, 0xEA),
+    line: Color32::from_rgb(0xE2, 0xE2, 0xDE),
+    line_2: Color32::from_rgb(0xD1, 0xD1, 0xCC),
+    ink: Color32::from_rgb(0x18, 0x19, 0x1B),
+    ink_2: Color32::from_rgb(0x4A, 0x4E, 0x54),
+    ink_3: Color32::from_rgb(0x5E, 0x62, 0x69),
+    mustard: Color32::from_rgb(0xE3, 0xB4, 0x19),
+    mustard_hover: Color32::from_rgb(0xEC, 0xC2, 0x32),
+    mustard_border: Color32::from_rgb(0xC9, 0x9D, 0x0F),
+    mustard_tile_border: Color32::from_rgb(0xD9, 0xB4, 0x40),
+    mustard_2: Color32::from_rgb(0xF8, 0xE9, 0xB4),
+    mustard_ink: Color32::from_rgb(0x7A, 0x5B, 0x00),
+    ok: Color32::from_rgb(0x14, 0x6B, 0x39),
+    ok_dot: Color32::from_rgb(0x1F, 0x8A, 0x4C),
+    ok_bg: Color32::from_rgb(0xE4, 0xF4, 0xEA),
+    ok_border: Color32::from_rgb(0xC4, 0xE6, 0xD1),
+    warn: Color32::from_rgb(0xA3, 0x5A, 0x06),
+    warn_bg: Color32::from_rgb(0xFD, 0xF1, 0xE0),
+    warn_border: Color32::from_rgb(0xE8, 0xCB, 0x9C),
+    danger: Color32::from_rgb(0x8F, 0x1F, 0x1B),
+    danger_bg: Color32::from_rgb(0xFB, 0xE9, 0xE8),
+    danger_hover: Color32::from_rgb(0xF8, 0xDC, 0xDA),
+    danger_border: Color32::from_rgb(0xF0, 0xC3, 0xC0),
+    switch_off_track: Color32::from_rgb(0xD6, 0xD6, 0xD2),
+    switch_thumb: Color32::WHITE,
+    shadow_alpha: 18,
+    qc_fill: Color32::from_rgb(0xFE, 0xFB, 0xEC),
+    qc_border: Color32::from_rgb(0xD9, 0xCF, 0xA5),
+    qc_divider: Color32::from_rgb(0xE3, 0xD9, 0xB4),
+    qc_pill_bg: Color32::WHITE,
+    btn_primary_text: Color32::from_rgb(0x18, 0x19, 0x1B),
+};
+
+pub const DARK_PALETTE: Palette = Palette {
+    is_dark: true,
+    ground: Color32::from_rgb(0x14, 0x15, 0x17),
+    surface: Color32::from_rgb(0x1C, 0x1E, 0x21),
+    surface_2: Color32::from_rgb(0x23, 0x26, 0x2A),
+    surface_muted: Color32::from_rgb(0x2B, 0x2E, 0x33),
+    line: Color32::from_rgb(0x2F, 0x33, 0x39),
+    line_2: Color32::from_rgb(0x3D, 0x42, 0x49),
+    ink: Color32::from_rgb(0xEC, 0xEE, 0xF2),
+    ink_2: Color32::from_rgb(0xA7, 0xAC, 0xB5),
+    ink_3: Color32::from_rgb(0x7C, 0x82, 0x8C),
+    mustard: Color32::from_rgb(0xE3, 0xB4, 0x19),
+    mustard_hover: Color32::from_rgb(0xEC, 0xC2, 0x32),
+    mustard_border: Color32::from_rgb(0xC9, 0x9D, 0x0F),
+    mustard_tile_border: Color32::from_rgb(0x8C, 0x6D, 0x14),
+    mustard_2: Color32::from_rgb(0x35, 0x2B, 0x11),
+    mustard_ink: Color32::from_rgb(0xF3, 0xCC, 0x4F),
+    ok: Color32::from_rgb(0x5C, 0xD6, 0x8D),
+    ok_dot: Color32::from_rgb(0x34, 0xD3, 0x99),
+    ok_bg: Color32::from_rgb(0x15, 0x2D, 0x20),
+    ok_border: Color32::from_rgb(0x26, 0x59, 0x3D),
+    warn: Color32::from_rgb(0xF4, 0xAE, 0x52),
+    warn_bg: Color32::from_rgb(0x31, 0x23, 0x12),
+    warn_border: Color32::from_rgb(0x66, 0x47, 0x1E),
+    danger: Color32::from_rgb(0xF2, 0x8B, 0x82),
+    danger_bg: Color32::from_rgb(0x33, 0x1B, 0x1B),
+    danger_hover: Color32::from_rgb(0x42, 0x22, 0x22),
+    danger_border: Color32::from_rgb(0x6E, 0x32, 0x30),
+    switch_off_track: Color32::from_rgb(0x3A, 0x3E, 0x45),
+    switch_thumb: Color32::from_rgb(0xF2, 0xF3, 0xF5),
+    shadow_alpha: 65,
+    qc_fill: Color32::from_rgb(0x21, 0x1F, 0x18),
+    qc_border: Color32::from_rgb(0x4A, 0x41, 0x25),
+    qc_divider: Color32::from_rgb(0x3D, 0x36, 0x1F),
+    qc_pill_bg: Color32::from_rgb(0x2A, 0x27, 0x1E),
+    btn_primary_text: Color32::from_rgb(0x14, 0x15, 0x17),
+};
+
+static DARK_MODE: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+pub fn is_dark_mode() -> bool {
+    DARK_MODE.load(Ordering::Relaxed)
+}
+
+#[inline]
+pub fn palette() -> &'static Palette {
+    if is_dark_mode() {
+        &DARK_PALETTE
+    } else {
+        &LIGHT_PALETTE
+    }
+}
+
+#[inline]
+pub fn ground() -> Color32 { palette().ground }
+#[inline]
+pub fn line_2() -> Color32 { palette().line_2 }
+#[inline]
+pub fn ink() -> Color32 { palette().ink }
+#[inline]
+pub fn ink_2() -> Color32 { palette().ink_2 }
+#[inline]
+pub fn btn_primary_text() -> Color32 { palette().btn_primary_text }
 
 pub const FAMILY_MEDIUM: &str = "medium";
 pub const FAMILY_SEMIBOLD: &str = "semibold";
@@ -25,22 +157,26 @@ pub const FAMILY_MONO_BOLD: &str = "mono_bold";
 
 #[inline]
 pub fn medium_family() -> FontFamily {
-    FontFamily::Name(FAMILY_MEDIUM.into())
+    static FAM: std::sync::OnceLock<FontFamily> = std::sync::OnceLock::new();
+    FAM.get_or_init(|| FontFamily::Name(FAMILY_MEDIUM.into())).clone()
 }
 
 #[inline]
 pub fn semibold_family() -> FontFamily {
-    FontFamily::Name(FAMILY_SEMIBOLD.into())
+    static FAM: std::sync::OnceLock<FontFamily> = std::sync::OnceLock::new();
+    FAM.get_or_init(|| FontFamily::Name(FAMILY_SEMIBOLD.into())).clone()
 }
 
 #[inline]
 pub fn bold_family() -> FontFamily {
-    FontFamily::Name(FAMILY_BOLD.into())
+    static FAM: std::sync::OnceLock<FontFamily> = std::sync::OnceLock::new();
+    FAM.get_or_init(|| FontFamily::Name(FAMILY_BOLD.into())).clone()
 }
 
 #[inline]
 pub fn mono_bold_family() -> FontFamily {
-    FontFamily::Name(FAMILY_MONO_BOLD.into())
+    static FAM: std::sync::OnceLock<FontFamily> = std::sync::OnceLock::new();
+    FAM.get_or_init(|| FontFamily::Name(FAMILY_MONO_BOLD.into())).clone()
 }
 
 #[inline]
@@ -74,74 +210,62 @@ pub fn text_bold(text: impl Into<String>, size: f32) -> egui::RichText {
     egui::RichText::new(text).family(bold_family()).size(size)
 }
 
-pub const MUSTARD: Color32 = Color32::from_rgb(0xE3, 0xB4, 0x19);
-pub const MUSTARD_HOVER: Color32 = Color32::from_rgb(0xEC, 0xC2, 0x32);
-pub const MUSTARD_BORDER: Color32 = Color32::from_rgb(0xC9, 0x9D, 0x0F);
-pub const MUSTARD_TILE_BORDER: Color32 = Color32::from_rgb(0xD9, 0xB4, 0x40);
-pub const MUSTARD_2: Color32 = Color32::from_rgb(0xF8, 0xE9, 0xB4);
-pub const MUSTARD_INK: Color32 = Color32::from_rgb(0x7A, 0x5B, 0x00);
-
-pub const OK: Color32 = Color32::from_rgb(0x14, 0x6B, 0x39);
-pub const OK_DOT: Color32 = Color32::from_rgb(0x1F, 0x8A, 0x4C);
-pub const OK_BG: Color32 = Color32::from_rgb(0xE4, 0xF4, 0xEA);
-pub const OK_BORDER: Color32 = Color32::from_rgb(0xC4, 0xE6, 0xD1);
-
-pub const WARN: Color32 = Color32::from_rgb(0xA3, 0x5A, 0x06);
-pub const WARN_BG: Color32 = Color32::from_rgb(0xFD, 0xF1, 0xE0);
-pub const WARN_BORDER: Color32 = Color32::from_rgb(0xE8, 0xCB, 0x9C);
-
-pub const DANGER: Color32 = Color32::from_rgb(0x8F, 0x1F, 0x1B);
-pub const DANGER_BG: Color32 = Color32::from_rgb(0xFB, 0xE9, 0xE8);
-pub const DANGER_HOVER: Color32 = Color32::from_rgb(0xF8, 0xDC, 0xDA);
-pub const DANGER_BORDER: Color32 = Color32::from_rgb(0xF0, 0xC3, 0xC0);
-
 pub const CASE_DARK: Color32 = Color32::from_rgb(0x1C, 0x1D, 0x1F);
 
 pub fn install_fonts_and_style(ctx: &egui::Context) {
     install_fonts(ctx);
+    apply_theme_style(ctx, false);
+    ctx.tessellation_options_mut(|o| {
+        o.round_text_to_pixels = true;
+    });
+}
+
+pub fn apply_theme_style(ctx: &egui::Context, dark: bool) {
+    DARK_MODE.store(dark, Ordering::Relaxed);
+    let p = palette();
 
     let mut style = (*ctx.style()).clone();
-    style.visuals = Visuals::light();
-    style.visuals.panel_fill = GROUND;
-    style.visuals.window_fill = SURFACE;
-    style.visuals.extreme_bg_color = SURFACE;
-    style.visuals.faint_bg_color = SURFACE_2;
-    style.visuals.code_bg_color = SURFACE_2;
-    style.visuals.window_stroke = Stroke::new(1.0_f32, LINE);
+    style.visuals = if p.is_dark { Visuals::dark() } else { Visuals::light() };
+    style.visuals.panel_fill = p.ground;
+    style.visuals.window_fill = p.surface;
+    style.visuals.extreme_bg_color = p.surface;
+    style.visuals.faint_bg_color = p.surface_2;
+    style.visuals.code_bg_color = p.surface_2;
+    style.visuals.window_stroke = Stroke::new(1.0_f32, p.line);
     style.visuals.window_corner_radius = CornerRadius::same(12);
     style.visuals.menu_corner_radius = CornerRadius::same(10);
-    style.visuals.selection.bg_fill = MUSTARD_2;
-    style.visuals.selection.stroke = Stroke::new(1.5_f32, INK);
+    style.visuals.selection.bg_fill = p.mustard_2;
+    style.visuals.selection.stroke = Stroke::new(1.5_f32, p.ink);
 
     let w = &mut style.visuals.widgets;
-    w.noninteractive.bg_fill = SURFACE_2;
-    w.noninteractive.weak_bg_fill = SURFACE_2;
-    w.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
-    w.noninteractive.fg_stroke = Stroke::new(1.0_f32, INK);
+    w.noninteractive.bg_fill = p.surface_2;
+    w.noninteractive.weak_bg_fill = p.surface_2;
+    w.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.line);
+    w.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.ink);
     w.noninteractive.corner_radius = CornerRadius::same(8);
 
-    w.inactive.bg_fill = SURFACE;
-    w.inactive.weak_bg_fill = SURFACE;
-    w.inactive.bg_stroke = Stroke::new(1.0_f32, LINE_2);
-    w.inactive.fg_stroke = Stroke::new(1.0_f32, INK);
+    w.inactive.bg_fill = p.surface;
+    w.inactive.weak_bg_fill = p.surface;
+    w.inactive.bg_stroke = Stroke::new(1.0_f32, p.line_2);
+    w.inactive.fg_stroke = Stroke::new(1.0_f32, p.ink);
     w.inactive.corner_radius = CornerRadius::same(9);
 
-    w.hovered.bg_fill = SURFACE_2;
-    w.hovered.weak_bg_fill = SURFACE_2;
-    w.hovered.bg_stroke = Stroke::new(1.0_f32, INK_3);
-    w.hovered.fg_stroke = Stroke::new(1.0_f32, INK);
+    w.hovered.bg_fill = p.surface_2;
+    w.hovered.weak_bg_fill = p.surface_2;
+    w.hovered.bg_stroke = Stroke::new(1.0_f32, p.ink_3);
+    w.hovered.fg_stroke = Stroke::new(1.0_f32, p.ink);
     w.hovered.corner_radius = CornerRadius::same(9);
 
-    w.active.bg_fill = MUSTARD_2;
-    w.active.weak_bg_fill = MUSTARD_2;
-    w.active.bg_stroke = Stroke::new(1.0_f32, MUSTARD_BORDER);
-    w.active.fg_stroke = Stroke::new(1.0_f32, INK);
+    w.active.bg_fill = p.mustard_2;
+    w.active.weak_bg_fill = p.mustard_2;
+    w.active.bg_stroke = Stroke::new(1.0_f32, p.mustard_border);
+    w.active.fg_stroke = Stroke::new(1.0_f32, p.ink);
     w.active.corner_radius = CornerRadius::same(9);
 
-    w.open.bg_fill = SURFACE_2;
-    w.open.weak_bg_fill = SURFACE_2;
-    w.open.bg_stroke = Stroke::new(1.0_f32, MUSTARD_BORDER);
-    w.open.fg_stroke = Stroke::new(1.0_f32, INK);
+    w.open.bg_fill = p.surface_2;
+    w.open.weak_bg_fill = p.surface_2;
+    w.open.bg_stroke = Stroke::new(1.0_f32, p.mustard_border);
+    w.open.fg_stroke = Stroke::new(1.0_f32, p.ink);
     w.open.corner_radius = CornerRadius::same(9);
 
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
@@ -161,9 +285,6 @@ pub fn install_fonts_and_style(ctx: &egui::Context) {
     style.drag_value_text_style = egui::TextStyle::Monospace;
 
     ctx.set_style(style);
-    ctx.tessellation_options_mut(|o| {
-        o.round_text_to_pixels = true;
-    });
 }
 
 fn install_fonts(ctx: &egui::Context) {
@@ -297,23 +418,25 @@ pub fn panel_shadow() -> Shadow {
         offset: [0, 4],
         blur: 16,
         spread: 0,
-        color: Color32::from_black_alpha(18),
+        color: Color32::from_black_alpha(palette().shadow_alpha),
     }
 }
 
 pub fn card_frame() -> Frame {
+    let p = palette();
     Frame::NONE
-        .fill(SURFACE)
-        .stroke(Stroke::new(1.0_f32, LINE))
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0_f32, p.line))
         .corner_radius(CornerRadius::same(16))
         .shadow(panel_shadow())
         .inner_margin(Margin::symmetric(16, 14))
 }
 
 pub fn subtle_card_frame() -> Frame {
+    let p = palette();
     Frame::NONE
-        .fill(SURFACE_2)
-        .stroke(Stroke::new(1.0_f32, LINE))
+        .fill(p.surface_2)
+        .stroke(Stroke::new(1.0_f32, p.line))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(12, 10))
 }
@@ -333,18 +456,30 @@ pub fn btn(
     kind: BtnKind,
     height: f32,
 ) -> egui::Response {
+    btn_enabled(ui, ui.is_enabled(), icon, label, kind, height)
+}
+
+pub fn btn_enabled(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    icon: Option<Icon>,
+    label: &str,
+    kind: BtnKind,
+    height: f32,
+) -> egui::Response {
+    let p = palette();
     let font = font_medium(if height >= 42.0 { 14.5 } else { 14.0 });
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), INK);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), p.ink);
     let icon_pad = if icon.is_some() { 22.0 } else { 0.0 };
     let h_pad = if height >= 42.0 { 20.0 } else if height <= 32.0 { 12.0 } else { 15.0 };
     let desired = Vec2::new(galley.size().x + icon_pad + h_pad * 2.0, height);
 
-    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
-    if resp.hovered() && ui.is_enabled() {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(desired, sense);
+    if resp.hovered() && enabled {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
 
-    let enabled = ui.is_enabled();
     let hover_t = ui
         .ctx()
         .animate_bool_with_time(resp.id.with("hov"), resp.hovered() && enabled, 0.14);
@@ -358,31 +493,36 @@ pub fn btn(
 
     let (fill, stroke_c, text_c, bevel_bottom) = match kind {
         BtnKind::Primary => (
-            lerp_color(MUSTARD, MUSTARD_HOVER, hover_t),
-            MUSTARD_BORDER,
-            INK,
+            lerp_color(p.mustard, p.mustard_hover, hover_t),
+            p.mustard_border,
+            p.btn_primary_text,
             true,
         ),
         BtnKind::Outline => (
-            lerp_color(SURFACE, SURFACE_2, hover_t),
-            lerp_color(LINE_2, INK_3, hover_t),
-            INK,
+            lerp_color(p.surface, p.surface_2, hover_t),
+            lerp_color(p.line_2, p.ink_3, hover_t),
+            p.ink,
             false,
         ),
         BtnKind::Ghost => (
             if hover_t > 0.01 {
-                Color32::from_rgba_unmultiplied(0xEC, 0xEC, 0xEA, (hover_t * 235.0) as u8)
+                Color32::from_rgba_unmultiplied(
+                    p.surface_muted.r(),
+                    p.surface_muted.g(),
+                    p.surface_muted.b(),
+                    (hover_t * 235.0) as u8,
+                )
             } else {
                 Color32::TRANSPARENT
             },
             Color32::TRANSPARENT,
-            lerp_color(INK_2, INK, hover_t),
+            lerp_color(p.ink_2, p.ink, hover_t),
             false,
         ),
         BtnKind::Danger => (
-            lerp_color(DANGER_BG, DANGER_HOVER, hover_t),
-            DANGER_BORDER,
-            DANGER,
+            lerp_color(p.danger_bg, p.danger_hover, hover_t),
+            p.danger_border,
+            p.danger,
             false,
         ),
     };
@@ -445,12 +585,13 @@ pub fn icon_square_button(ui: &mut egui::Ui, id_salt: impl std::hash::Hash, icon
     let hov = ui.ctx().animate_bool_with_time(id.with("h"), resp.hovered(), 0.14);
     let prs = ui.ctx().animate_bool_with_time(id.with("p"), resp.is_pointer_button_down_on(), 0.06);
     let draw_r = rect.shrink(prs * 0.8);
-    let bg = lerp_color(SURFACE, MUSTARD_2, hov);
-    let brd = lerp_color(LINE_2, MUSTARD_TILE_BORDER, hov);
+    let p = palette();
+    let bg = lerp_color(p.surface, p.mustard_2, hov);
+    let brd = lerp_color(p.line_2, p.mustard_tile_border, hov);
     ui.painter().rect_filled(draw_r, CornerRadius::same(8), bg);
     ui.painter().rect_stroke(draw_r, CornerRadius::same(8), Stroke::new(1.0_f32, brd), StrokeKind::Inside);
     let ic_rect = Rect::from_center_size(draw_r.center(), Vec2::splat(size * 0.50));
-    draw_icon(ui.painter(), ic_rect, icon, INK);
+    draw_icon(ui.painter(), ic_rect, icon, p.ink);
     resp
 }
 
@@ -488,14 +629,15 @@ pub fn toggle_switch(ui: &mut egui::Ui, checked: &mut bool) -> egui::Response {
         *checked = !*checked;
         resp.mark_changed();
     }
+    let p = palette();
     let how_on = ui.ctx().animate_bool_responsive(resp.id, *checked);
-    let track_color = lerp_color(Color32::from_rgb(0xD6, 0xD6, 0xD2), MUSTARD, how_on);
+    let track_color = lerp_color(p.switch_off_track, p.mustard, how_on);
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(11), track_color);
     let circle_x = egui::lerp((rect.left() + 11.0)..=(rect.right() - 11.0), how_on);
     let center = Pos2::new(circle_x, rect.center().y);
     painter.circle_filled(center + Vec2::new(0.0, 1.0), 8.2, Color32::from_black_alpha(40));
-    painter.circle_filled(center, 8.0, Color32::WHITE);
+    painter.circle_filled(center, 8.0, p.switch_thumb);
     resp
 }
 
@@ -507,7 +649,7 @@ pub fn labeled_toggle(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> boo
             toggled = true;
         }
         let lbl_resp = ui.add(
-            egui::Label::new(egui::RichText::new(label).size(14.0).color(INK))
+            egui::Label::new(egui::RichText::new(label).size(14.0).color(ink()))
                 .wrap()
                 .sense(Sense::click()),
         );
@@ -523,13 +665,14 @@ pub fn labeled_toggle(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> boo
 }
 
 pub fn segmented_item(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
-    let fill = if selected { SURFACE } else { Color32::TRANSPARENT };
+    let p = palette();
+    let fill = if selected { p.surface } else { Color32::TRANSPARENT };
     let stroke = if selected {
-        Stroke::new(1.0_f32, LINE)
+        Stroke::new(1.0_f32, p.line)
     } else {
         Stroke::NONE
     };
-    let text_color = if selected { INK } else { INK_2 };
+    let text_color = if selected { p.ink } else { p.ink_2 };
     let rich = if selected {
         text_semibold(label, 13.5).color(text_color)
     } else {
@@ -561,6 +704,7 @@ pub fn sliding_segmented(
     if labels.is_empty() {
         return None;
     }
+    let p = palette();
     let mut clicked = None;
     let id = ui.make_persistent_id(id_salt);
     let font = font_medium(12.5);
@@ -572,7 +716,7 @@ pub fn sliding_segmented(
     } else {
         let raw: Vec<f32> = labels
             .iter()
-            .map(|l| ui.painter().layout_no_wrap((*l).to_owned(), font.clone(), INK).size().x + 22.0)
+            .map(|l| ui.painter().layout_no_wrap((*l).to_owned(), font.clone(), p.ink).size().x + 22.0)
             .collect();
         let raw_sum: f32 = raw.iter().sum::<f32>() + (labels.len().saturating_sub(1) as f32) * 2.0 + 6.0;
         if raw_sum > avail {
@@ -589,7 +733,7 @@ pub fn sliding_segmented(
     let track_cr = CornerRadius::same(if pill_round { 17 } else { 10 });
     let pill_cr = CornerRadius::same(if pill_round { 14 } else { 8 });
 
-    ui.painter().rect_filled(track_rect, track_cr, SURFACE_MUTED);
+    ui.painter().rect_filled(track_rect, track_cr, p.surface_muted);
 
     let mut item_rects = Vec::with_capacity(labels.len());
     let mut x = track_rect.left() + 3.0;
@@ -608,10 +752,10 @@ pub fn sliding_segmented(
     ui.painter().rect_filled(
         active_r.translate(Vec2::new(0.0, 1.0)),
         pill_cr,
-        Color32::from_black_alpha(18),
+        Color32::from_black_alpha(p.shadow_alpha),
     );
-    ui.painter().rect_filled(active_r, pill_cr, SURFACE);
-    ui.painter().rect_stroke(active_r, pill_cr, Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
+    ui.painter().rect_filled(active_r, pill_cr, p.surface);
+    ui.painter().rect_stroke(active_r, pill_cr, Stroke::new(1.0_f32, p.line), StrokeKind::Inside);
 
     for (idx, (ir, lbl)) in item_rects.iter().zip(labels.iter()).enumerate() {
         let resp = ui.interact(*ir, id.with(("it", idx)), Sense::click());
@@ -621,12 +765,10 @@ pub fn sliding_segmented(
         if resp.clicked() {
             clicked = Some(idx);
         }
-        let col = if idx == sel {
-            INK
-        } else if resp.hovered() {
-            INK
+        let col = if idx == sel || resp.hovered() {
+            p.ink
         } else {
-            INK_2
+            p.ink_2
         };
         ui.painter().text(ir.center(), egui::Align2::CENTER_CENTER, *lbl, font.clone(), col);
     }
@@ -651,8 +793,9 @@ pub fn sliding_icon_segmented(
     let each_w = ((avail - 6.0 - (icons.len().saturating_sub(1) as f32) * 2.0) / icons.len() as f32).clamp(28.0, 60.0);
     let total_w = each_w * icons.len() as f32 + (icons.len().saturating_sub(1) as f32) * 2.0 + 6.0;
 
+    let p = palette();
     let (track_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, 34.0), Sense::hover());
-    ui.painter().rect_filled(track_rect, CornerRadius::same(10), SURFACE_MUTED);
+    ui.painter().rect_filled(track_rect, CornerRadius::same(10), p.surface_muted);
 
     let mut rects = Vec::with_capacity(icons.len());
     let mut x = track_rect.left() + 3.0;
@@ -665,8 +808,8 @@ pub fn sliding_icon_segmented(
     let anim_dur = if reduce_motion { 0.0 } else { 0.16 };
     let ax = ui.ctx().animate_value_with_time(id.with("x"), tr.left(), anim_dur);
     let act = Rect::from_min_size(Pos2::new(ax, tr.top()), tr.size());
-    ui.painter().rect_filled(act, CornerRadius::same(8), SURFACE);
-    ui.painter().rect_stroke(act, CornerRadius::same(8), Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
+    ui.painter().rect_filled(act, CornerRadius::same(8), p.surface);
+    ui.painter().rect_stroke(act, CornerRadius::same(8), Stroke::new(1.0_f32, p.line), StrokeKind::Inside);
 
     for (idx, (r, ic)) in rects.iter().zip(icons.iter()).enumerate() {
         let resp = ui.interact(*r, id.with(("ic", idx)), Sense::click());
@@ -676,7 +819,7 @@ pub fn sliding_icon_segmented(
         if resp.clicked() {
             clicked = Some(idx);
         }
-        let col = if idx == sel || resp.hovered() { INK } else { INK_2 };
+        let col = if idx == sel || resp.hovered() { p.ink } else { p.ink_2 };
         let ir = Rect::from_center_size(r.center(), Vec2::splat(15.0));
         draw_icon(ui.painter(), ir, *ic, col);
     }
@@ -704,13 +847,14 @@ pub fn effect_tile(
     let sel_t = ui.ctx().animate_bool_with_time(id.with("s"), selected, dur);
     let prs = ui.ctx().animate_bool_with_time(id.with("p"), resp.is_pointer_button_down_on(), 0.06);
 
+    let p = palette();
     let draw_r = rect.shrink(prs * 0.7);
-    let base_fill = lerp_color(SURFACE_2, SURFACE, hov);
-    let fill = lerp_color(base_fill, MUSTARD_2, sel_t);
+    let base_fill = lerp_color(p.surface_2, p.surface, hov);
+    let fill = lerp_color(base_fill, p.mustard_2, sel_t);
     let border = if selected {
-        MUSTARD_TILE_BORDER
+        p.mustard_tile_border
     } else {
-        lerp_color(LINE, LINE_2, hov)
+        lerp_color(p.line, p.line_2, hov)
     };
 
     let painter = ui.painter();
@@ -718,7 +862,7 @@ pub fn effect_tile(
         painter.rect_filled(
             draw_r.translate(Vec2::new(0.0, 2.0)),
             CornerRadius::same(8),
-            Color32::from_black_alpha((hov * 18.0) as u8),
+            Color32::from_black_alpha((hov * p.shadow_alpha as f32) as u8),
         );
     }
     painter.rect_filled(draw_r, CornerRadius::same(8), fill);
@@ -735,7 +879,7 @@ pub fn effect_tile(
         Pos2::new(draw_r.left() + 14.0, draw_r.center().y + lift_y),
         Vec2::splat(icon_size),
     );
-    let ic_col = if selected { MUSTARD_INK } else { lerp_color(INK_2, INK, hov) };
+    let ic_col = if selected { p.mustard_ink } else { lerp_color(p.ink_2, p.ink, hov) };
     draw_icon(painter, ic_rect, icon, ic_col);
 
     // Truncate long label gracefully inside tile bounds
@@ -745,14 +889,14 @@ pub fn effect_tile(
     } else {
         egui::FontId::proportional(12.5)
     };
-    let mut galley = painter.layout_no_wrap(name.to_owned(), font.clone(), INK);
+    let mut galley = painter.layout_no_wrap(name.to_owned(), font.clone(), p.ink);
     let mut was_clipped = false;
     if galley.size().x > max_text_w {
         was_clipped = true;
         let mut clipped = name.to_owned();
         while clipped.chars().count() > 2
             && painter
-                .layout_no_wrap(format!("{clipped}…"), font.clone(), INK)
+                .layout_no_wrap(format!("{clipped}…"), font.clone(), p.ink)
                 .size()
                 .x
                 > max_text_w
@@ -760,12 +904,12 @@ pub fn effect_tile(
             clipped.pop();
         }
         clipped.push('…');
-        galley = painter.layout_no_wrap(clipped, font, INK);
+        galley = painter.layout_no_wrap(clipped, font, p.ink);
     }
     painter.galley(
         Pos2::new(draw_r.left() + 26.0, draw_r.center().y - galley.size().y * 0.5),
         galley,
-        INK,
+        p.ink,
     );
 
     if was_clipped {
@@ -792,7 +936,7 @@ pub fn two_columns<C>(
         });
         return;
     }
-    let col_w = ((avail - gap) * 0.5).max(160.0);
+    let col_w = ((avail - gap - 4.0) * 0.5).max(160.0);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
         ui.allocate_ui_with_layout(
@@ -869,11 +1013,12 @@ pub fn custom_range_slider(
     let mut changed = false;
     let enabled = ui.is_enabled();
     let total_w = ui.available_width().max(120.0);
-    let num_w = 74.0;
+    let num_w = 82.0;
     let track_w = (total_w - num_w - 10.0).max(40.0);
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
+        ui.spacing_mut().button_padding = Vec2::new(7.0, 4.0);
         let (slot_rect, resp) = ui.allocate_exact_size(Vec2::new(track_w, 24.0), Sense::click_and_drag());
         if resp.hovered() && enabled {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -904,10 +1049,12 @@ pub fn custom_range_slider(
         let fill_right = bar_rect.left() + bar_rect.width() * frac;
         let fill_rect = Rect::from_min_max(bar_rect.min, Pos2::new(fill_right, bar_rect.bottom()));
 
+        let pal = palette();
         let alpha = if enabled { 1.0_f32 } else { 0.45_f32 };
-        let trk_col = Color32::from_rgba_unmultiplied(LINE_2.r(), LINE_2.g(), LINE_2.b(), (255.0 * alpha) as u8);
-        let act_col = Color32::from_rgba_unmultiplied(MUSTARD.r(), MUSTARD.g(), MUSTARD.b(), (255.0 * alpha) as u8);
-        let rim_col = Color32::from_rgba_unmultiplied(CASE_DARK.r(), CASE_DARK.g(), CASE_DARK.b(), (255.0 * alpha) as u8);
+        let trk_col = Color32::from_rgba_unmultiplied(pal.line_2.r(), pal.line_2.g(), pal.line_2.b(), (255.0 * alpha) as u8);
+        let act_col = Color32::from_rgba_unmultiplied(pal.mustard.r(), pal.mustard.g(), pal.mustard.b(), (255.0 * alpha) as u8);
+        let rim_base = if pal.is_dark { pal.surface } else { CASE_DARK };
+        let rim_col = Color32::from_rgba_unmultiplied(rim_base.r(), rim_base.g(), rim_base.b(), (255.0 * alpha) as u8);
 
         let p = ui.painter();
         p.rect_filled(bar_rect, CornerRadius::same(3), trk_col);
@@ -955,6 +1102,11 @@ pub fn generate_app_icon_rgba() -> (Vec<u8>, u32, u32) {
     (bytes.to_vec(), 64, 64)
 }
 
+pub fn generate_splash_logo_rgba() -> (Vec<u8>, u32, u32) {
+    let bytes: &[u8] = include_bytes!("../assets/icon_192.rgba");
+    (bytes.to_vec(), 192, 192)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -984,5 +1136,22 @@ mod tests {
                 let _ = effect_tile(ui, "t2", Icon::Lightbulb, "Яркость", true, 40.0, true);
             });
         });
+    }
+
+    #[test]
+    fn palette_switches_between_light_and_dark() {
+        let ctx = egui::Context::default();
+        install_fonts_and_style(&ctx);
+        assert!(!is_dark_mode());
+        assert_eq!(ground(), LIGHT_PALETTE.ground);
+
+        apply_theme_style(&ctx, true);
+        assert!(is_dark_mode());
+        assert_eq!(ground(), DARK_PALETTE.ground);
+        assert!(ctx.style().visuals.dark_mode);
+
+        apply_theme_style(&ctx, false);
+        assert!(!is_dark_mode());
+        assert_eq!(ground(), LIGHT_PALETTE.ground);
     }
 }

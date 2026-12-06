@@ -155,8 +155,8 @@ pub fn hid_key_combo(
     changed
 }
 
-pub fn collect_pressed_hid_usages(ctx: &egui::Context) -> HashSet<u8> {
-    let mut out = HashSet::new();
+pub fn collect_pressed_hid_usages(ctx: &egui::Context, out: &mut HashSet<u8>) {
+    out.clear();
     ctx.input(|i| {
         for key in &i.keys_down {
             if let Some(code) = egui_key_to_hid(*key) {
@@ -176,7 +176,6 @@ pub fn collect_pressed_hid_usages(ctx: &egui::Context) -> HashSet<u8> {
             out.insert(0xE3);
         }
     });
-    out
 }
 
 fn egui_key_to_hid(key: Key) -> Option<u8> {

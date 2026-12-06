@@ -78,6 +78,36 @@ pub enum HeAdvMode {
     Mpt,
 }
 
+#[derive(Default)]
+pub struct BoardOverlayScratch {
+    pub sub_labels: HashMap<u8, String>,
+    pub badges: HashMap<u8, String>,
+    pub live_travels: HashMap<u8, f32>,
+    pub calibrated_ids: HashSet<u8>,
+}
+
+impl BoardOverlayScratch {
+    #[inline]
+    pub fn set_str(map: &mut HashMap<u8, String>, key: u8, val: &str) {
+        if let Some(s) = map.get_mut(&key) {
+            if s != val {
+                s.clear();
+                s.push_str(val);
+            }
+        } else {
+            map.insert(key, val.to_owned());
+        }
+    }
+
+    #[inline]
+    pub fn set_mm(map: &mut HashMap<u8, String>, key: u8, mm: f64) {
+        use std::fmt::Write;
+        let s = map.entry(key).or_insert_with(|| String::with_capacity(6));
+        s.clear();
+        let _ = write!(s, "{mm:.2}");
+    }
+}
+
 pub struct AppState {
     pub hid: HidService,
     pub hid_rx: mpsc::Receiver<HidEvent>,
@@ -101,6 +131,8 @@ pub struct AppState {
     pub key_sound: bool,
     pub reduce_motion: bool,
     pub hide_to_tray_on_close: bool,
+    pub dark_mode: bool,
+    pub in_tray: bool,
     pub trouble_open: bool,
     pub next_toast_id: u64,
     pub tab_entered_at: Instant,
@@ -109,6 +141,8 @@ pub struct AppState {
     pub tab: TabId,
     pub toasts: Vec<ToastItem>,
     pub pressed_hid_usages: HashSet<u8>,
+    pub pressed_hid_scratch: HashSet<u8>,
+    pub board_scratch: BoardOverlayScratch,
 
     // EVision / Sonix state
     pub ev_lighting: LightingState,
@@ -128,6 +162,7 @@ pub struct AppState {
 
     // HFD / AK820 MAX ULTRA HE state
     pub he_profile: HeProfile,
+    pub hfd_per_key_colors: HashMap<u8, [u8; 3]>,
     pub hfd_device_info: HfdDeviceInfo,
     pub he_profiles: Vec<HeProfile>,
     pub onboard_profile_idx: u8,
@@ -177,8 +212,13 @@ pub struct AppState {
 impl AppState {
     pub fn new(ctx: &egui::Context) -> Self {
         let store = PortableStore::resolve_default();
-        let settings = store.load_settings();
-        let prefs = store.load_prefs();
+        let mut settings = store.load_settings();
+        let mut prefs = store.load_prefs();
+        if !store.load_text_config(&mut settings, &mut prefs) {
+            store.save_text_config(&settings, &prefs);
+        }
+        crate::theme::apply_theme_style(ctx, prefs.dark_mode);
+
         let lang = Lang::from_code(prefs.lang.as_deref().unwrap_or("en"));
         let ev_profiles = store.load_profiles();
         let loaded_keymap = store.load_keymap().unwrap_or_else(default_keymap);
@@ -193,6 +233,11 @@ impl AppState {
         let wake_ctx = ctx.clone();
         let hid = HidService::spawn(ev_tx, move || {
             wake_ctx.request_repaint();
+        });
+        hid.logger.set_capacity(if settings.enable_capture {
+            ak820_hid::service::CAPTURE_LOG_CAP
+        } else {
+            64
         });
         let (update_tx, update_rx) = mpsc::channel();
 
@@ -213,6 +258,9 @@ impl AppState {
             .first()
             .map(Profile::lighting)
             .unwrap_or(DEFAULT_LIGHTING);
+
+        let thock = ThockPlayer::new();
+        thock.set_suspended(!prefs.key_sound);
 
         let state = Self {
             hid,
@@ -235,16 +283,20 @@ impl AppState {
             settings,
             lang,
             key_sound: prefs.key_sound,
-            reduce_motion: false,
-            hide_to_tray_on_close: true,
+            reduce_motion: prefs.reduce_motion,
+            hide_to_tray_on_close: prefs.hide_to_tray_on_close,
+            dark_mode: prefs.dark_mode,
+            in_tray: false,
             trouble_open: false,
             next_toast_id: 1,
             tab_entered_at: Instant::now(),
-            thock: ThockPlayer::new(),
+            thock,
 
             tab: TabId::Lighting,
             toasts: Vec::new(),
             pressed_hid_usages: HashSet::new(),
+            pressed_hid_scratch: HashSet::new(),
+            board_scratch: BoardOverlayScratch::default(),
 
             ev_lighting: initial_lighting,
             ev_applied_lighting: initial_lighting,
@@ -266,6 +318,7 @@ impl AppState {
             last_report: None,
 
             he_profile,
+            hfd_per_key_colors: per_key_map,
             hfd_device_info,
             he_profiles,
             onboard_profile_idx: 0,
@@ -281,10 +334,10 @@ impl AppState {
             he_subtab: HeSubTab::Actuation,
             he_adv_mode: HeAdvMode::Dks,
             he_dks_slot: 0,
-            he_switch_idx: 0,
+            he_switch_idx: prefs.he_switch_idx.min(3),
             he_demo_travel_mm: 0.0,
             he_cal_poll_at: None,
-            he_live_monitor: true,
+            he_live_monitor: prefs.he_live_monitor,
             he_sim_requested: false,
             he_sim_unsupported: false,
             he_last_travel_at: None,
@@ -337,6 +390,38 @@ impl AppState {
             self.update_tx.clone(),
             move || wake_ctx.request_repaint(),
         );
+    }
+
+    pub fn sync_logger_capacity(&self) {
+        self.hid.logger.set_capacity(if self.settings.enable_capture {
+            ak820_hid::service::CAPTURE_LOG_CAP
+        } else {
+            64
+        });
+    }
+
+    pub fn set_key_sound(&mut self, enabled: bool) {
+        self.key_sound = enabled;
+        self.thock.set_suspended(!enabled || self.in_tray);
+    }
+
+    pub fn set_in_tray(&mut self, hidden: bool) {
+        if self.in_tray == hidden {
+            return;
+        }
+        self.in_tray = hidden;
+        self.hid.set_ui_wake_paused(hidden);
+        self.thock.set_suspended(hidden || !self.key_sound);
+        if hidden {
+            self.pressed_hid_usages.clear();
+            if self.connected && self.is_hfd() && self.he_calibration.simulating {
+                self.hid.send(HidCommand::HfdStopSimulation {
+                    frame_version: self.hfd_device_info.frame_version,
+                });
+                self.he_calibration.simulating = false;
+                self.he_sim_requested = false;
+            }
+        }
     }
 
     pub fn is_active_workspace(&self) -> bool {
@@ -431,13 +516,31 @@ impl AppState {
         let mut p = self.store.load_prefs();
         p.lang = Some(self.lang.code().to_owned());
         p.key_sound = self.key_sound;
+        p.hide_to_tray_on_close = self.hide_to_tray_on_close;
+        p.reduce_motion = self.reduce_motion;
+        p.he_switch_idx = self.he_switch_idx;
+        p.he_live_monitor = self.he_live_monitor;
+        p.dark_mode = self.dark_mode;
         if let Some(d) = &self.device_info {
             p.last_device = Some(LastDevice {
                 vid: d.vendor_id,
                 pid: d.product_id,
             });
         }
+        self.store.save_settings(&self.settings);
         self.store.save_prefs(&p);
+        self.store.save_text_config(&self.settings, &p);
+    }
+
+    pub fn save_on_exit(&mut self) {
+        self.save_prefs();
+        if self.is_hfd() || self.demo_mode {
+            self.save_current_he_profile();
+            self.store.set_active_he_name(Some(&self.he_profile.name));
+        } else {
+            self.store.save_keymap(&self.ev_keymap);
+            self.store.save_profiles(&self.ev_profiles);
+        }
     }
 
     pub fn save_current_he_profile(&mut self) {
@@ -497,12 +600,12 @@ impl AppState {
         self.disconnect();
         self.demo_mode = true;
         self.settings.demo_model = model;
-        let _ = self.store.save_settings(&self.settings);
+        self.save_prefs();
         match model {
             DemoModel::Ak820maxHe => {
                 self.family = ProtocolFamilyResolved::Hfd;
                 if self.he_profile.keymap.is_empty() {
-                    self.he_profile = create_default_he_profile("Default");
+                    self.set_he_profile(create_default_he_profile("Default"));
                 }
                 self.hfd_device_info = self
                     .he_profile
@@ -521,7 +624,7 @@ impl AppState {
 
     pub fn switch_demo_model(&mut self, model: DemoModel) {
         self.settings.demo_model = model;
-        let _ = self.store.save_settings(&self.settings);
+        self.save_prefs();
         if self.demo_mode {
             match model {
                 DemoModel::Ak820maxHe => {
@@ -645,22 +748,41 @@ impl AppState {
         }
     }
 
-    pub fn hfd_per_key_map(&self) -> Option<HashMap<u8, [u8; 3]>> {
+    pub fn sync_hfd_per_key_cache(&mut self) {
+        self.hfd_per_key_colors.clear();
+        for c in &self.he_profile.custom_leds {
+            self.hfd_per_key_colors
+                .insert(c.led_id, [c.red, c.green, c.blue]);
+        }
+    }
+
+    pub fn set_he_profile(&mut self, profile: HeProfile) {
+        self.he_profile = profile;
+        self.sync_hfd_per_key_cache();
+    }
+
+    pub fn set_hfd_custom_leds(&mut self, leds: Vec<HfdCustomLed>) {
+        self.he_profile.custom_leds = leds;
+        self.sync_hfd_per_key_cache();
+    }
+
+    pub fn clear_hfd_custom_leds(&mut self) {
+        self.he_profile.custom_leds.clear();
+        self.hfd_per_key_colors.clear();
+    }
+
+    pub fn hfd_per_key_map(&self) -> Option<&HashMap<u8, [u8; 3]>> {
         if !self.is_hfd() || self.he_profile.lighting.mode != HFD_LED_CUSTOM_MODE {
             return None;
         }
-        let mut map = HashMap::new();
-        for c in &self.he_profile.custom_leds {
-            map.insert(c.led_id, [c.red, c.green, c.blue]);
-        }
-        Some(map)
+        Some(&self.hfd_per_key_colors)
     }
 
-    pub fn ev_per_key_map(&self) -> Option<HashMap<u8, [u8; 3]>> {
+    pub fn ev_per_key_map(&self) -> Option<&HashMap<u8, [u8; 3]>> {
         if self.is_hfd() || self.ev_lighting.mode != MODE_CUSTOM {
             return None;
         }
-        Some(self.ev_per_key_colors.clone())
+        Some(&self.ev_per_key_colors)
     }
 
     pub fn set_hfd_custom_led(&mut self, slot: u8, rgb: [u8; 3]) {
@@ -681,6 +803,7 @@ impl AppState {
                 blue: rgb[2],
             });
         }
+        self.hfd_per_key_colors.insert(slot, rgb);
     }
 
     pub fn hfd_rt_for(&self, slot: u8) -> HfdMagneticAxisRT {
@@ -742,11 +865,11 @@ impl AppState {
         let now = Instant::now();
         self.toasts.retain(|t| t.expires_at > now);
 
-        // Keyboard input highlights + dynamic HE key capture + thock audio when window is focused
+        // Keyboard input highlights + dynamic HE key capture + thock audio when visible & focused
         let wants_kb = ctx.wants_keyboard_input();
-        if ctx.input(|i| i.focused) {
-            let currently_pressed = crate::panels::hid_keys::collect_pressed_hid_usages(ctx);
-            for &code in &currently_pressed {
+        if !self.in_tray && ctx.input(|i| i.focused) {
+            crate::panels::hid_keys::collect_pressed_hid_usages(ctx, &mut self.pressed_hid_scratch);
+            for &code in &self.pressed_hid_scratch {
                 if !self.pressed_hid_usages.contains(&code) {
                     if self.key_sound {
                         self.thock.play_thock();
@@ -758,7 +881,7 @@ impl AppState {
                     }
                 }
             }
-            self.pressed_hid_usages = currently_pressed;
+            std::mem::swap(&mut self.pressed_hid_usages, &mut self.pressed_hid_scratch);
         } else {
             self.pressed_hid_usages.clear();
         }
@@ -771,13 +894,14 @@ impl AppState {
                     self.hid
                         .send(HidCommand::HfdApplyLedEffect(self.he_profile.lighting.clone()));
                 }
-            } else {
+            } else if !self.in_tray {
                 ctx.request_repaint_after(deadline - now);
             }
         }
 
-        // Auto-start live key travel monitoring when viewing the Magnetic (HE) Actuation/Advanced subtabs
-        if self.connected
+        // Auto-start live key travel monitoring when visible on the Magnetic (HE) Actuation/Advanced subtabs
+        if !self.in_tray
+            && self.connected
             && self.is_hfd()
             && self.tab == TabId::He
             && self.he_subtab != HeSubTab::Calibration
@@ -793,8 +917,9 @@ impl AppState {
             });
         }
 
-        // Calibration V2 periodic polling (150ms while calibration/test active)
-        if self.connected
+        // Calibration V2 periodic polling (150ms while visible & calibration/test active)
+        if !self.in_tray
+            && self.connected
             && self.is_hfd()
             && (self.he_calibration.active || self.he_calibration.simulating)
             && (self.he_calibration.version >= 2 || self.hfd_device_info.frame_version >= 1)
@@ -1031,7 +1156,7 @@ impl AppState {
             }
             HidEvent::HfdStateLoaded(profile, dev_info, _batt, prof_idx) => {
                 self.busy = None;
-                self.he_profile = *profile;
+                self.set_he_profile(*profile);
                 self.hfd_device_info = dev_info;
                 self.onboard_profile_idx = prof_idx;
                 self.hfd_led_dirty_at = None;
@@ -1054,7 +1179,7 @@ impl AppState {
             }
             HidEvent::HfdCustomLedsApplied(leds) => {
                 self.busy = None;
-                self.he_profile.custom_leds = leds;
+                self.set_hfd_custom_leds(leds);
                 self.save_current_he_profile();
                 self.notify(
                     if self.lang == Lang::Ru {
@@ -1153,7 +1278,7 @@ impl AppState {
                 self.busy = None;
                 self.hfd_led_dirty_at = None;
                 self.hfd_game_mode_pending = 0;
-                self.he_profile = *profile;
+                self.set_he_profile(*profile);
                 self.save_current_he_profile();
                 if failed_sections.is_empty() {
                     self.notify(
@@ -1303,5 +1428,27 @@ pub fn make_evision_profile(name: String, l: LightingState) -> Profile {
         speed: l.speed,
         direction: l.direction,
         rainbow: l.rainbow,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn board_overlay_scratch_reuses_string_buffers_without_realloc() {
+        let mut scratch = BoardOverlayScratch::default();
+        BoardOverlayScratch::set_mm(&mut scratch.sub_labels, 34, 1.25);
+        assert_eq!(scratch.sub_labels.get(&34).unwrap(), "1.25");
+        let ptr_before = scratch.sub_labels.get(&34).unwrap().as_ptr();
+        BoardOverlayScratch::set_mm(&mut scratch.sub_labels, 34, 2.50);
+        assert_eq!(scratch.sub_labels.get(&34).unwrap(), "2.50");
+        assert_eq!(scratch.sub_labels.get(&34).unwrap().as_ptr(), ptr_before);
+
+        BoardOverlayScratch::set_str(&mut scratch.badges, 10, "DKS");
+        let badge_ptr = scratch.badges.get(&10).unwrap().as_ptr();
+        BoardOverlayScratch::set_str(&mut scratch.badges, 10, "RT");
+        assert_eq!(scratch.badges.get(&10).unwrap(), "RT");
+        assert_eq!(scratch.badges.get(&10).unwrap().as_ptr(), badge_ptr);
     }
 }
