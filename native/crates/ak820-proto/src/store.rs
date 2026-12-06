@@ -47,8 +47,24 @@ pub struct LastDevice {
 #[serde(rename_all = "camelCase")]
 pub struct AppPrefs {
     pub lang: Option<String>,
+    #[serde(default = "default_true")]
     pub key_sound: bool,
+    #[serde(default)]
     pub last_device: Option<LastDevice>,
+    #[serde(default = "default_true")]
+    pub hide_to_tray_on_close: bool,
+    #[serde(default)]
+    pub reduce_motion: bool,
+    #[serde(default)]
+    pub he_switch_idx: usize,
+    #[serde(default = "default_true")]
+    pub he_live_monitor: bool,
+    #[serde(default)]
+    pub dark_mode: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AppPrefs {
@@ -57,6 +73,11 @@ impl Default for AppPrefs {
             lang: None,
             key_sound: true,
             last_device: None,
+            hide_to_tray_on_close: true,
+            reduce_motion: false,
+            he_switch_idx: 0,
+            he_live_monitor: true,
+            dark_mode: false,
         }
     }
 }
@@ -117,9 +138,12 @@ pub fn clean_he_profiles(data: &Value) -> Vec<HeProfile> {
     out
 }
 
+pub const TEXT_CONFIG_FILENAME: &str = "AJAZZy.cfg";
+
 #[derive(Debug, Clone)]
 pub struct PortableStore {
     root: PathBuf,
+    config_file: PathBuf,
     is_portable_dir: bool,
 }
 
@@ -131,6 +155,7 @@ impl PortableStore {
                 if Self::is_dir_writable(&candidate) {
                     return Self {
                         root: candidate,
+                        config_file: parent.join(TEXT_CONFIG_FILENAME),
                         is_portable_dir: true,
                     };
                 }
@@ -142,6 +167,7 @@ impl PortableStore {
             .join("AJAZZy");
         let _ = fs::create_dir_all(&fallback);
         Self {
+            config_file: fallback.join(TEXT_CONFIG_FILENAME),
             root: fallback,
             is_portable_dir: false,
         }
@@ -150,6 +176,7 @@ impl PortableStore {
     pub fn at_dir(root: PathBuf) -> Self {
         let _ = fs::create_dir_all(&root);
         Self {
+            config_file: root.join(TEXT_CONFIG_FILENAME),
             root,
             is_portable_dir: true,
         }
@@ -157,6 +184,10 @@ impl PortableStore {
 
     pub fn root_dir(&self) -> &Path {
         &self.root
+    }
+
+    pub fn config_file(&self) -> &Path {
+        &self.config_file
     }
 
     pub fn is_portable_dir(&self) -> bool {
@@ -417,5 +448,233 @@ impl PortableStore {
         ] {
             let _ = fs::remove_file(self.root.join(name));
         }
+        let _ = fs::remove_file(&self.config_file);
+    }
+
+    pub fn has_text_config(&self) -> bool {
+        self.config_file.is_file()
+    }
+
+    pub fn load_text_config(&self, settings: &mut Settings, prefs: &mut AppPrefs) -> bool {
+        let Ok(raw) = fs::read_to_string(&self.config_file) else {
+            return false;
+        };
+        let mut last_vid: Option<u16> = None;
+        let mut last_pid: Option<u16> = None;
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+                continue;
+            }
+            let Some((k, v)) = trimmed.split_once('=') else {
+                continue;
+            };
+            let key = k.trim();
+            let val = v.trim();
+            match key {
+                "lang" => {
+                    if !val.is_empty() {
+                        prefs.lang = Some(val.to_ascii_lowercase());
+                    }
+                }
+                "key_sound" => {
+                    if let Some(b) = parse_cfg_bool(val) {
+                        prefs.key_sound = b;
+                    }
+                }
+                "hide_to_tray_on_close" => {
+                    if let Some(b) = parse_cfg_bool(val) {
+                        prefs.hide_to_tray_on_close = b;
+                    }
+                }
+                "reduce_motion" => {
+                    if let Some(b) = parse_cfg_bool(val) {
+                        prefs.reduce_motion = b;
+                    }
+                }
+                "he_switch_idx" => {
+                    if let Ok(n) = val.parse::<usize>() {
+                        prefs.he_switch_idx = n;
+                    }
+                }
+                "he_live_monitor" => {
+                    if let Some(b) = parse_cfg_bool(val) {
+                        prefs.he_live_monitor = b;
+                    }
+                }
+                "dark_mode" => {
+                    if let Some(b) = parse_cfg_bool(val) {
+                        prefs.dark_mode = b;
+                    }
+                }
+                "enable_capture" => {
+                    if let Some(b) = parse_cfg_bool(val) {
+                        settings.enable_capture = b;
+                    }
+                }
+                "show_all_devices" => {
+                    if let Some(b) = parse_cfg_bool(val) {
+                        settings.show_all_devices = b;
+                    }
+                }
+                "vid" => {
+                    if let Some(n) = parse_cfg_u16(val) {
+                        settings.vid = n;
+                    }
+                }
+                "pid" => {
+                    if let Some(n) = parse_cfg_u16(val) {
+                        settings.pid = n;
+                    }
+                }
+                "protocol_family" => {
+                    settings.protocol_family = match val.to_ascii_lowercase().as_str() {
+                        "evision" => ProtocolFamily::Evision,
+                        "sonix" => ProtocolFamily::Sonix,
+                        "hfd" => ProtocolFamily::Hfd,
+                        _ => ProtocolFamily::Auto,
+                    };
+                }
+                "report_id_mode" => {
+                    settings.report_id_mode = match val.to_ascii_lowercase().as_str() {
+                        "payload" => ReportIdMode::Payload,
+                        "native" => ReportIdMode::Native,
+                        _ => ReportIdMode::Auto,
+                    };
+                }
+                "demo_model" => {
+                    settings.demo_model = match val.to_ascii_lowercase().as_str() {
+                        "ak820" => DemoModel::Ak820,
+                        _ => DemoModel::Ak820maxHe,
+                    };
+                }
+                "last_device_vid" => {
+                    last_vid = parse_cfg_u16(val);
+                }
+                "last_device_pid" => {
+                    last_pid = parse_cfg_u16(val);
+                }
+                _ => {}
+            }
+        }
+        if let (Some(vid), Some(pid)) = (last_vid, last_pid) {
+            prefs.last_device = Some(LastDevice { vid, pid });
+        }
+        true
+    }
+
+    pub fn save_text_config(&self, settings: &Settings, prefs: &AppPrefs) {
+        if let Some(parent) = self.config_file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let pf = match settings.protocol_family {
+            ProtocolFamily::Auto => "auto",
+            ProtocolFamily::Evision => "evision",
+            ProtocolFamily::Sonix => "sonix",
+            ProtocolFamily::Hfd => "hfd",
+        };
+        let rm = match settings.report_id_mode {
+            ReportIdMode::Auto => "auto",
+            ReportIdMode::Payload => "payload",
+            ReportIdMode::Native => "native",
+        };
+        let dm = match settings.demo_model {
+            DemoModel::Ak820 => "ak820",
+            DemoModel::Ak820maxHe => "ak820max-he",
+        };
+        let mut out = String::new();
+        out.push_str("# AJAZZy Portable Configuration\n");
+        if let Some(lang) = &prefs.lang {
+            out.push_str(&format!("lang={lang}\n"));
+        }
+        out.push_str(&format!("key_sound={}\n", prefs.key_sound));
+        out.push_str(&format!(
+            "hide_to_tray_on_close={}\n",
+            prefs.hide_to_tray_on_close
+        ));
+        out.push_str(&format!("reduce_motion={}\n", prefs.reduce_motion));
+        out.push_str(&format!("enable_capture={}\n", settings.enable_capture));
+        out.push_str(&format!("show_all_devices={}\n", settings.show_all_devices));
+        out.push_str(&format!("protocol_family={pf}\n"));
+        out.push_str(&format!("report_id_mode={rm}\n"));
+        out.push_str(&format!("vid=0x{:04x}\n", settings.vid));
+        out.push_str(&format!("pid=0x{:04x}\n", settings.pid));
+        out.push_str(&format!("demo_model={dm}\n"));
+        out.push_str(&format!("he_switch_idx={}\n", prefs.he_switch_idx));
+        out.push_str(&format!("he_live_monitor={}\n", prefs.he_live_monitor));
+        out.push_str(&format!("dark_mode={}\n", prefs.dark_mode));
+        if let Some(ld) = prefs.last_device {
+            out.push_str(&format!("last_device_vid=0x{:04x}\n", ld.vid));
+            out.push_str(&format!("last_device_pid=0x{:04x}\n", ld.pid));
+        }
+        let _ = fs::write(&self.config_file, out);
+    }
+}
+
+fn parse_cfg_bool(s: &str) -> Option<bool> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_cfg_u16(s: &str) -> Option<u16> {
+    let t = s.trim();
+    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        u16::from_str_radix(hex, 16).ok()
+    } else {
+        t.parse::<u16>().ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_config_roundtrips_all_fields() {
+        let dir = std::env::temp_dir().join(format!("ajazzy_cfg_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = PortableStore::at_dir(dir.clone());
+
+        let mut s = default_settings();
+        s.vid = 0x0c45;
+        s.pid = 0x8033;
+        s.enable_capture = true;
+        s.show_all_devices = true;
+        s.protocol_family = ProtocolFamily::Hfd;
+        s.report_id_mode = ReportIdMode::Native;
+        s.demo_model = DemoModel::Ak820;
+
+        let p = AppPrefs {
+            lang: Some("ru".to_owned()),
+            key_sound: false,
+            last_device: Some(LastDevice {
+                vid: 0x0c45,
+                pid: 0xfefc,
+            }),
+            hide_to_tray_on_close: false,
+            reduce_motion: true,
+            he_switch_idx: 2,
+            he_live_monitor: false,
+            dark_mode: true,
+        };
+
+        store.save_text_config(&s, &p);
+
+        let mut loaded_s = default_settings();
+        let mut loaded_p = AppPrefs::default();
+        assert!(store.load_text_config(&mut loaded_s, &mut loaded_p));
+        assert_eq!(loaded_s.vid, 0x0c45);
+        assert_eq!(loaded_s.pid, 0x8033);
+        assert!(loaded_s.enable_capture);
+        assert!(loaded_s.show_all_devices);
+        assert_eq!(loaded_s.protocol_family, ProtocolFamily::Hfd);
+        assert_eq!(loaded_s.report_id_mode, ReportIdMode::Native);
+        assert_eq!(loaded_s.demo_model, DemoModel::Ak820);
+        assert_eq!(loaded_p, p);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -36,12 +36,13 @@ use ak820_proto::types::{
     ReportIdMode,
 };
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-const LOG_CAP: usize = 500;
+const DEFAULT_IDLE_LOG_CAP: usize = 64;
+pub const CAPTURE_LOG_CAP: usize = 500;
 const EVISION_PACKET_GAP_MS: u64 = 30;
 
 #[derive(Clone)]
@@ -51,8 +52,11 @@ pub struct PacketLogger {
 }
 
 struct LoggerState {
-    entries: VecDeque<PacketLogEntry>,
-    subs: Vec<mpsc::Sender<PacketLogEntry>>,
+    entries: VecDeque<Arc<PacketLogEntry>>,
+    subs: Vec<mpsc::Sender<Arc<PacketLogEntry>>>,
+    max_entries: usize,
+    revision: u64,
+    closed: bool,
 }
 
 impl Default for PacketLogger {
@@ -65,32 +69,71 @@ impl PacketLogger {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(LoggerState {
-                entries: VecDeque::with_capacity(LOG_CAP),
+                entries: VecDeque::with_capacity(DEFAULT_IDLE_LOG_CAP),
                 subs: Vec::new(),
+                max_entries: DEFAULT_IDLE_LOG_CAP,
+                revision: 0,
+                closed: false,
             })),
             next_id: Arc::new(AtomicU64::new(1)),
         }
     }
 
+    pub fn set_capacity(&self, max_entries: usize) {
+        let cap = max_entries.clamp(16, CAPTURE_LOG_CAP);
+        let mut st = self.inner.lock().unwrap();
+        if st.max_entries == cap {
+            return;
+        }
+        st.max_entries = cap;
+        let mut trimmed = false;
+        while st.entries.len() > cap {
+            st.entries.pop_front();
+            trimmed = true;
+        }
+        if trimmed {
+            st.entries.shrink_to_fit();
+            st.revision = st.revision.wrapping_add(1);
+        }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.inner.lock().unwrap().revision
+    }
+
     pub fn record(&self, dir: PacketDirection, transport: PacketTransport, report_id: u8, data: Vec<u8>) {
-        let entry = PacketLogEntry {
+        let entry = Arc::new(PacketLogEntry {
             id: self.next_id.fetch_add(1, Ordering::Relaxed),
             dir,
             transport,
             report_id,
             data,
             timestamp_ms: now_millis(),
-        };
+        });
         let mut st = self.inner.lock().unwrap();
-        if st.entries.len() >= LOG_CAP {
+        let cap = st.max_entries.max(1);
+        while st.entries.len() >= cap {
             st.entries.pop_front();
         }
-        st.entries.push_back(entry.clone());
-        st.subs.retain(|tx| tx.send(entry.clone()).is_ok());
+        st.entries.push_back(Arc::clone(&entry));
+        st.revision = st.revision.wrapping_add(1);
+        st.subs.retain(|tx| tx.send(Arc::clone(&entry)).is_ok());
     }
 
-    pub fn snapshot(&self) -> Vec<PacketLogEntry> {
+    /// Cheap zero-copy snapshot for the UI table (`Arc` refcount bump only).
+    pub fn snapshot_arc(&self) -> Vec<Arc<PacketLogEntry>> {
         self.inner.lock().unwrap().entries.iter().cloned().collect()
+    }
+
+    /// Deep-cloned snapshot for occasional export / diagnostic bug reports.
+    pub fn snapshot(&self) -> Vec<PacketLogEntry> {
+        self.inner
+            .lock()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| (**e).clone())
+            .collect()
     }
 
     pub fn len(&self) -> usize {
@@ -102,13 +145,30 @@ impl PacketLogger {
     }
 
     pub fn clear(&self) {
-        self.inner.lock().unwrap().entries.clear();
+        let mut st = self.inner.lock().unwrap();
+        if !st.entries.is_empty() {
+            st.entries.clear();
+            st.revision = st.revision.wrapping_add(1);
+        }
     }
 
-    pub fn subscribe(&self) -> mpsc::Receiver<PacketLogEntry> {
+    pub fn subscribe(&self) -> mpsc::Receiver<Arc<PacketLogEntry>> {
         let (tx, rx) = mpsc::channel();
-        self.inner.lock().unwrap().subs.push(tx);
+        let mut st = self.inner.lock().unwrap();
+        if !st.closed {
+            st.subs.push(tx);
+        }
         rx
+    }
+
+    pub fn close(&self) {
+        let mut st = self.inner.lock().unwrap();
+        st.closed = true;
+        st.subs.clear();
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.inner.lock().unwrap().closed
     }
 }
 
@@ -281,6 +341,9 @@ impl ActiveConnection {
 pub struct HidService {
     cmd_tx: mpsc::Sender<HidCommand>,
     pub logger: PacketLogger,
+    shutting_down: Arc<AtomicBool>,
+    ui_wake_paused: Arc<AtomicBool>,
+    active_handle: Arc<Mutex<Option<Arc<OpenHidHandle>>>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -293,26 +356,69 @@ impl HidService {
         let logger_clone = logger.clone();
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let wake = Arc::new(wake_ui);
+        let shutting_down = Arc::new(AtomicBool::new(false));
+        let ui_wake_paused = Arc::new(AtomicBool::new(false));
+        let active_handle = Arc::new(Mutex::new(None));
+        let sd_worker = Arc::clone(&shutting_down);
+        let wp_worker = Arc::clone(&ui_wake_paused);
+        let ah_worker = Arc::clone(&active_handle);
         let worker = thread::spawn(move || {
-            worker_loop(cmd_rx, event_tx, logger_clone, wake);
+            worker_loop(
+                cmd_rx,
+                event_tx,
+                logger_clone,
+                wake,
+                sd_worker,
+                wp_worker,
+                ah_worker,
+            );
         });
         Self {
             cmd_tx,
             logger,
+            shutting_down,
+            ui_wake_paused,
+            active_handle,
             worker: Some(worker),
         }
     }
 
+    pub fn set_ui_wake_paused(&self, paused: bool) {
+        self.ui_wake_paused.store(paused, Ordering::Release);
+    }
+
     pub fn send(&self, cmd: HidCommand) {
-        let _ = self.cmd_tx.send(cmd);
+        if !self.shutting_down.load(Ordering::Acquire) {
+            let _ = self.cmd_tx.send(cmd);
+        }
+    }
+
+    /// Aborts any pending HID wait/reader I/O and wakes the worker for immediate exit.
+    pub fn request_shutdown(&self) {
+        if self.shutting_down.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.logger.close();
+        if let Ok(mut guard) = self.active_handle.lock() {
+            if let Some(h) = guard.take() {
+                h.stop();
+            }
+        }
+        let _ = self.cmd_tx.send(HidCommand::Shutdown);
     }
 }
 
 impl Drop for HidService {
     fn drop(&mut self) {
-        let _ = self.cmd_tx.send(HidCommand::Shutdown);
+        self.request_shutdown();
         if let Some(j) = self.worker.take() {
-            let _ = j.join();
+            let deadline = Instant::now() + Duration::from_millis(120);
+            while !j.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(2));
+            }
+            if j.is_finished() {
+                let _ = j.join();
+            }
         }
     }
 }
@@ -322,11 +428,26 @@ fn emit(tx: &mpsc::Sender<HidEvent>, wake: &Arc<dyn Fn() + Send + Sync>, ev: Hid
     wake();
 }
 
+fn emit_quiet(
+    tx: &mpsc::Sender<HidEvent>,
+    wake: &Arc<dyn Fn() + Send + Sync>,
+    ui_wake_paused: &AtomicBool,
+    ev: HidEvent,
+) {
+    let _ = tx.send(ev);
+    if !ui_wake_paused.load(Ordering::Relaxed) {
+        wake();
+    }
+}
+
 fn worker_loop(
     cmd_rx: mpsc::Receiver<HidCommand>,
     ev_tx: mpsc::Sender<HidEvent>,
     logger: PacketLogger,
     wake: Arc<dyn Fn() + Send + Sync>,
+    shutting_down: Arc<AtomicBool>,
+    ui_wake_paused: Arc<AtomicBool>,
+    active_handle: Arc<Mutex<Option<Arc<OpenHidHandle>>>>,
 ) {
     let mut active: Option<ActiveConnection> = None;
     let mut cal_active = false;
@@ -336,19 +457,32 @@ fn worker_loop(
     let async_rx = logger.subscribe();
     let ev_tx_async = ev_tx.clone();
     let wake_async = Arc::clone(&wake);
+    let wake_paused_async = Arc::clone(&ui_wake_paused);
     let _async_forwarder = thread::spawn(move || {
         while let Ok(entry) = async_rx.recv() {
             if entry.dir == PacketDirection::In {
                 if let Some(ev) = parse_hfd_async_event(&entry.data, entry.timestamp_ms) {
-                    emit(&ev_tx_async, &wake_async, HidEvent::HfdAsync(ev));
+                    emit_quiet(&ev_tx_async, &wake_async, &wake_paused_async, HidEvent::HfdAsync(ev));
                 }
             }
         }
     });
 
     while let Ok(cmd) = cmd_rx.recv() {
+        if shutting_down.load(Ordering::Acquire) {
+            if let Ok(mut guard) = active_handle.lock() {
+                *guard = None;
+            }
+            if let Some(conn) = active.take() {
+                conn.close();
+            }
+            break;
+        }
         match cmd {
             HidCommand::Shutdown => {
+                if let Ok(mut guard) = active_handle.lock() {
+                    *guard = None;
+                }
                 if let Some(conn) = active.take() {
                     conn.close();
                 }
@@ -369,6 +503,9 @@ fn worker_loop(
             } => {
                 cal_active = false;
                 sim_active = false;
+                if let Ok(mut guard) = active_handle.lock() {
+                    *guard = None;
+                }
                 if let Some(conn) = active.take() {
                     conn.close();
                 }
@@ -384,7 +521,7 @@ fn worker_loop(
                     .or_else(|| list.first())
                     .cloned();
                 if let Some(choice) = picked {
-                    connect_choice(choice, protocol_setting, &mut active, &ev_tx, &logger, &wake);
+                    connect_choice(choice, protocol_setting, &mut active, &active_handle, &ev_tx, &logger, &wake);
                 } else {
                     emit(
                         &ev_tx,
@@ -402,12 +539,15 @@ fn worker_loop(
             } => {
                 cal_active = false;
                 sim_active = false;
+                if let Ok(mut guard) = active_handle.lock() {
+                    *guard = None;
+                }
                 if let Some(conn) = active.take() {
                     conn.close();
                 }
                 let list = discover_vendor_devices(0x320f, true);
                 if let Some(choice) = list.into_iter().find(|c| c.candidate.path == path) {
-                    connect_choice(choice, protocol_setting, &mut active, &ev_tx, &logger, &wake);
+                    connect_choice(choice, protocol_setting, &mut active, &active_handle, &ev_tx, &logger, &wake);
                 } else {
                     emit(
                         &ev_tx,
@@ -422,6 +562,9 @@ fn worker_loop(
             HidCommand::Disconnect => {
                 cal_active = false;
                 sim_active = false;
+                if let Ok(mut guard) = active_handle.lock() {
+                    *guard = None;
+                }
                 if let Some(conn) = active.take() {
                     conn.close();
                 }
@@ -1001,7 +1144,10 @@ fn worker_loop(
                         false,
                         false,
                     ) {
-                        samples.extend(parse_hfd_calibration_poll_v2_reply(chunk, &res.payload, rt_precision, now));
+                        let sent_batch = pkts.first().and_then(|p| p.get(8..)).unwrap_or(&[]);
+                        if res.payload != sent_batch {
+                            samples.extend(parse_hfd_calibration_poll_v2_reply(chunk, &res.payload, rt_precision, now));
+                        }
                     }
                 }
                 if !samples.is_empty() {
@@ -1075,13 +1221,13 @@ fn worker_loop(
                         let pkts = build_hfd_24g_live_rgb64_packets(&key_ids);
                         if let Ok(Some(res)) = run_hfd_tx(conn, &logger, hfd_cmd::GET_ALL_LIGHTS_RGB_24G_64_BYTE, &pkts, 0, 2, 400, true, false, false, true) {
                             let (bat, _) = unpack_hfd_24g_live_rgb64(&res.replies, &key_ids);
-                            emit(&ev_tx, &wake, HidEvent::HfdBatteryUpdated(bat));
+                            emit_quiet(&ev_tx, &wake, &ui_wake_paused, HidEvent::HfdBatteryUpdated(bat));
                         }
                     } else {
                         let pkts = build_hfd_24g_live_rgb32_packets(key_ids.len());
                         if let Ok(Some(res)) = run_hfd_tx(conn, &logger, hfd_cmd::GET_ALL_LIGHTS_RGB_24G, &pkts, 0, 2, 400, false, false, true, false) {
                             let (bat, _) = unpack_hfd_24g_live_rgb32(&res.replies, &key_ids);
-                            emit(&ev_tx, &wake, HidEvent::HfdBatteryUpdated(bat));
+                            emit_quiet(&ev_tx, &wake, &ui_wake_paused, HidEvent::HfdBatteryUpdated(bat));
                         }
                     }
                 } else {
@@ -1097,10 +1243,12 @@ fn conn_pkt_size(conn: &ActiveConnection) -> usize {
     conn.info.packet_size.unwrap_or(HFD_DEFAULT_PACKET_SIZE)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn connect_choice(
     choice: HidGroupChoice,
     protocol_setting: ProtocolFamily,
     active: &mut Option<ActiveConnection>,
+    active_handle: &Arc<Mutex<Option<Arc<OpenHidHandle>>>>,
     ev_tx: &mpsc::Sender<HidEvent>,
     logger: &PacketLogger,
     wake: &Arc<dyn Fn() + Send + Sync>,
@@ -1109,6 +1257,9 @@ fn connect_choice(
     match OpenHidHandle::open(choice.candidate) {
         Ok(handle) => {
             let handle = Arc::new(handle);
+            if let Ok(mut guard) = active_handle.lock() {
+                *guard = Some(Arc::clone(&handle));
+            }
             let h_reader = Arc::clone(&handle);
             let l_reader = logger.clone();
             let ev_disc = ev_tx.clone();
@@ -1264,7 +1415,7 @@ fn read_evision_reply(
     len: usize,
     timeout_ms: u64,
 ) -> Option<Vec<u8>> {
-    if family != ProtocolFamilyResolved::Evision {
+    if family != ProtocolFamilyResolved::Evision || logger.is_closed() {
         return None;
     }
     let rx = logger.subscribe();
@@ -1273,6 +1424,9 @@ fn read_evision_reply(
     }
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     loop {
+        if logger.is_closed() {
+            return None;
+        }
         let rem = deadline.saturating_duration_since(Instant::now());
         if rem.is_zero() {
             return None;
@@ -1376,17 +1530,27 @@ fn run_hfd_tx(
 
         let mut matched_reply: Option<Vec<u8>> = None;
         for _ in 0..max_retries {
+            if logger.is_closed() {
+                return Err("Shutdown requested".into());
+            }
             let rx = logger.subscribe();
             let sent = conn.handle.write_output_report(0, pkt)?;
             logger.record(PacketDirection::Out, PacketTransport::Output, 0, sent);
 
             let deadline = Instant::now() + Duration::from_millis(timeout_ms);
             while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
-                if rem.is_zero() {
+                if rem.is_zero() || logger.is_closed() {
                     break;
                 }
-                let Ok(entry) = rx.recv_timeout(rem) else {
-                    break;
+                let entry = match rx.recv_timeout(rem) {
+                    Ok(e) => e,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        if logger.is_closed() {
+                            return Err("Shutdown requested".into());
+                        }
+                        break;
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => break,
                 };
                 if entry.dir != PacketDirection::In || entry.data.len() < 3 {
                     continue;
@@ -1396,7 +1560,7 @@ fn run_hfd_tx(
                 }
                 if custom_header_reply {
                     if entry.data[2] == expected_idx {
-                        matched_reply = Some(entry.data);
+                        matched_reply = Some(entry.data.clone());
                         break;
                     }
                     continue;
@@ -1410,7 +1574,7 @@ fn run_hfd_tx(
                         continue;
                     }
                 }
-                matched_reply = Some(entry.data);
+                matched_reply = Some(entry.data.clone());
                 break;
             }
             if matched_reply.is_some() {
@@ -1739,4 +1903,42 @@ fn read_hfd_macros_inner(
         }
     }
     Ok(macros)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_shutdown_unblocks_logger_and_stops_service_promptly() {
+        let (ev_tx, _ev_rx) = mpsc::channel();
+        let svc = HidService::spawn(ev_tx, || {});
+        let sub = svc.logger.subscribe();
+
+        let start = Instant::now();
+        svc.request_shutdown();
+        assert!(svc.logger.is_closed());
+        assert!(matches!(
+            sub.recv_timeout(Duration::from_millis(50)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+        drop(svc);
+        assert!(start.elapsed() < Duration::from_millis(200));
+    }
+
+    #[test]
+    fn packet_logger_respects_capacity_and_bumps_revision() {
+        let log = PacketLogger::new();
+        assert_eq!(log.revision(), 0);
+        log.set_capacity(16);
+        for i in 0..25u8 {
+            log.record(PacketDirection::Out, PacketTransport::Output, 0, vec![i]);
+        }
+        assert_eq!(log.len(), 16);
+        assert_eq!(log.revision(), 25);
+        let snap = log.snapshot_arc();
+        assert_eq!(snap.len(), 16);
+        assert_eq!(snap[0].data[0], 9);
+        assert_eq!(snap[15].data[0], 24);
+    }
 }
