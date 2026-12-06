@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.4 RELEASE] - 2026-12-07
+
+### Added
+
+- **Windows 11 Fluent System Tray Battery Icon:** Added an optional `"Show battery level in Windows tray"` setting (`AppPrefs::tray_battery_icon`, `tray_battery_icon` in `AJAZZy.cfg`, localized in EN/RU in `panels/settings.rs`). When minimized to the tray on a connected HFD keyboard, `theme::generate_battery_tray_icon_rgba` renders a procedural `32×32` Windows 11 Fluent-style horizontal battery indicator with a rounded outline, proportional fill bar, low-battery alert tint (`<= 20%`), and notched charging lightning bolt cutout.
+- **Automatic Windows Taskbar Theme Adaptation & Tray Tooltip:** `is_windows_system_light_theme()` reads `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\SystemUsesLightTheme` so the tray battery icon adapts cleanly to light and dark Windows taskbars, paired with localized EN/RU battery & charging status tooltips (`AjazzyApp::sync_tray_icon`) and a `Condvar`-parked `TrayBatterySync` background poller (`HidService::poll_battery_handle`) every `60s` while minimized to tray.
+- **USB-C Battery & Charging Telemetry:** Extended HFD battery and charging status (`HidEvent::HfdBatteryUpdated { level, charge_status }`) to both `USB-C` and `2.4 GHz` connections across the sidebar battery pill (`show_sidebar` with charging icon and `<= 20%` danger highlight), the QC sticker card (`show_qc_sticker_card`), and diagnostics report output (`format_hfd_section` in `ak820-proto/src/report.rs`).
+
+### Changed
+
+- **Vulkan `wgpu` Rendering Backend (`eframe` `0.31`):** Replaced the `glow` (OpenGL) backend in `ak820-app` with `wgpu` (`WgpuConfiguration` / `WgpuSetup::CreateNew`), preferring `wgpu::Backends::VULKAN` with `DX12` fallback and `wgpu::PowerPreference::HighPerformance` adapter selection (`native_adapter_selector`), and updated `eframe::App::on_exit` accordingly.
+- **Unified Battery Polling & Deduplicated Key Appearance:** `HidCommand::HfdPollLiveBattery` in `ak820-hid` now queries `hfd_cmd::GET_DEVICE_INFO` (`48`-byte response via `parse_hfd_device_info`) over both `USB-C` and `2.4 GHz`, falling back to `GET_ALL_LIGHTS_RGB_24G` / `GET_ALL_LIGHTS_RGB_24G_64_BYTE` in `2.4G` mode only when `GET_DEVICE_INFO` returns `0%`, and removed redundant USB-C `GET_ALL_LIGHTS_RGB` polling. Active-window polling runs every `60s` (`hfd_battery_poll_at`) and resets on restore from tray. Also extracted `resolve_key_appearance` in `board_render.rs` to deduplicate keycap color/glow resolution.
+- **Version Bump:** Updated workspace version in `native/Cargo.toml` to `0.4.0` and `APP_VERSION` in `ak820-app` to `"v0.4 RELEASE"`.
+
+### Performance
+
+- **Lower Memory Footprint:** Switched `ak820-app` to `default-features = false, features = ["wgpu"]` (dropping `eframe`'s `default_fonts`), switched `install_fonts` (`theme.rs`) to `FontDefinitions::empty()`, and removed `seguisym.ttf` plus unused fallback fonts (`Hack`, `NotoEmoji-Regular`, `emoji-icon-font`) so only bundled `Inter` (`Regular`, `Medium`, `SemiBold`) and optional `Consolas` (`consola.ttf` / `consolab.ttf`) are loaded. Unloads `splash_logo_tex` (`Option<egui::TextureHandle>`) once the splash screen completes and invokes `trim_process_working_set()` (`SetProcessWorkingSetSize`) after splash unload and when hiding to the tray.
+- **`0%` CPU Idle While Minimized to Tray:** `win32_hide_to_tray` posts delayed `WM_PAINT` messages (`20ms`, `70ms`, `140ms`, `260ms`) after `ShowWindow(hwnd, SW_HIDE)` so `eframe` flushes pending repaints and returns to `ControlFlow::Wait` instead of spinning in `ControlFlow::Poll`. Added `AppState::ui_wake_paused` (`Arc<AtomicBool>`) to suppress `ctx.request_repaint()` from `HidService` and `spawn_update_check` while hidden, paused active-window `HfdPollLiveBattery` polling while `in_tray`, and ensured `set_in_tray(true)` runs before hiding on both minimize-to-tray and close-to-tray.
+
+### Fixed
+
+- **Deterministic Freeze-Free Application Exit:** `AjazzyApp::begin_fast_quit` and tray `Quit` (`setup_tray`) now hide the window immediately with `ShowWindow(hwnd, SW_HIDE)` before tearing down `TrayBatterySync`, `_tray`, `thock`, config state, and `HidService`, guarded by `quit_dispatched` with a `40ms` `TerminateProcess(GetCurrentProcess(), 0)` + `std::process::exit(0)` fallback so exiting never leaves a blank or frozen window frame.
+- **USB-C & 2.4G Battery Level Clamping & Reporting:** Clamped reported HFD battery levels with `.min(100)` across `ak820-hid`, `ak820-app`, `ak820-proto`, and `panels/settings.rs`, and preserved `battery_level` + `charge_status` during `hfd_refresh_all_inner` and `HfdStateLoaded`.
+
 ## [v0.3 RELEASE] - 2026-12-06
 
 ### Added
