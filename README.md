@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="public/icon.svg" alt="AJAZZ AK820 Vector Icon" width="150" />
+<img src="public/promo-banner.jpg" alt="AJAZZy — Universal Native Configurator for AJAZZ Keyboards" width="100%" />
 
-# AJAZZy
+# <img src="public/icon.svg" alt="AJAZZy Icon" width="38" align="absmiddle" /> AJAZZy
 
 **Native portable Windows HID driver & configurator for AJAZZ AK820 and AK820 MAX ULTRA HE — rewritten in pure Rust (`AK820-Driver.exe`), with zero runtime dependencies.**
 

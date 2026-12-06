@@ -43,11 +43,20 @@ struct Ak820DriverApp {
     _tray: Option<TrayIcon>,
     tray_rx: mpsc::Receiver<TrayAction>,
     force_quit: Arc<AtomicBool>,
+    brand_icon_tex: egui::TextureHandle,
 }
 
 impl Ak820DriverApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_fonts_and_style(&cc.egui_ctx);
+
+        let (rgba, w, h) = theme::generate_app_icon_rgba();
+        let brand_img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+        let brand_icon_tex = cc.egui_ctx.load_texture(
+            "ajazzy_brand_icon",
+            brand_img,
+            egui::TextureOptions::LINEAR,
+        );
 
         let (tray_tx, tray_rx) = mpsc::channel();
         let force_quit = Arc::new(AtomicBool::new(false));
@@ -58,6 +67,7 @@ impl Ak820DriverApp {
             _tray: tray,
             tray_rx,
             force_quit,
+            brand_icon_tex,
         }
     }
 }
@@ -168,7 +178,7 @@ impl eframe::App for Ak820DriverApp {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         }
 
-        show_sidebar(ctx, &mut self.state);
+        show_sidebar(ctx, &mut self.state, &self.brand_icon_tex);
         show_main_area(ctx, &mut self.state);
         show_toasts(ctx, &mut self.state);
     }
@@ -178,7 +188,7 @@ impl eframe::App for Ak820DriverApp {
     }
 }
 
-fn show_sidebar(ctx: &egui::Context, app: &mut AppState) {
+fn show_sidebar(ctx: &egui::Context, app: &mut AppState, brand_icon: &egui::TextureHandle) {
     let ru = app.lang == Lang::Ru;
     let active_workspace = app.is_active_workspace();
 
@@ -192,9 +202,22 @@ fn show_sidebar(ctx: &egui::Context, app: &mut AppState) {
                 .inner_margin(Margin::symmetric(14, 18)),
         )
         .show(ctx, |ui| {
-            // 1. .brand header + compact EN/RU pill
+            // 1. .brand header with recognizable icon + compact EN/RU pill
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("AK820").size(16.5).strong().color(INK));
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.add(
+                    egui::Image::new((brand_icon.id(), Vec2::splat(28.0)))
+                        .corner_radius(CornerRadius::same(7)),
+                );
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(egui::RichText::new("AJAZZy").size(15.5).strong().color(INK));
+                    ui.label(
+                        egui::RichText::new(if ru { "Нативный драйвер" } else { "Native Driver" })
+                            .size(11.0)
+                            .color(INK_2),
+                    );
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let lang_idx = if app.lang == Lang::En { 0 } else { 1 };
                     if let Some(next) = sliding_segmented(
@@ -211,11 +234,6 @@ fn show_sidebar(ctx: &egui::Context, app: &mut AppState) {
                     }
                 });
             });
-            ui.label(
-                egui::RichText::new(if ru { "Нативный драйвер" } else { "Native Driver" })
-                    .size(12.0)
-                    .color(INK_2),
-            );
             ui.add_space(12.0);
 
             // 2. .device mini-card (200px inner width: 54 + 8 + 98 + 8 + 32 = 200)

@@ -720,43 +720,6 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 pub fn generate_app_icon_rgba() -> (Vec<u8>, u32, u32) {
-    let size = 32u32;
-    let mut data = vec![0u8; (size * size * 4) as usize];
-    for y in 0..size {
-        for x in 0..size {
-            let idx = ((y * size + x) * 4) as usize;
-            let fx = x as f32 - 15.5;
-            let fy = y as f32 - 15.5;
-            let in_box = fx.abs() <= 14.0 && fy.abs() <= 10.0 && (fx.abs() + fy.abs() <= 22.0);
-            if !in_box {
-                continue;
-            }
-            let is_rim = fx.abs() >= 13.0 || fy.abs() >= 9.0;
-            let mut rgb = if is_rim {
-                [0x4A, 0x4D, 0x55, 0xFF]
-            } else {
-                [0x1E, 0x20, 0x24, 0xFF]
-            };
-            if (5..=9).contains(&x) && (8..=11).contains(&y) {
-                rgb = [0xE3, 0xB4, 0x19, 0xFF];
-            }
-            if !is_rim && ((11..=26).contains(&x) && (8..=18).contains(&y)) && (x % 3 != 0) && (y % 3 != 0) {
-                if y >= 15 && (10..=21).contains(&x) {
-                    rgb = [0xF6, 0xC3, 0xB7, 0xFF];
-                } else {
-                    rgb = [0xBD, 0xBD, 0xB7, 0xFF];
-                }
-            }
-            let dx = x as f32 - 24.5;
-            let dy = y as f32 - 9.5;
-            if dx * dx + dy * dy <= 4.8 {
-                rgb = [0xD6, 0xDA, 0xE2, 0xFF];
-                if dx * dx + dy * dy <= 2.2 {
-                    rgb = [0x18, 0x19, 0x1C, 0xFF];
-                }
-            }
-            data[idx..idx + 4].copy_from_slice(&rgb);
-        }
-    }
-    (data, size, size)
+    let bytes: &[u8] = include_bytes!("../assets/icon_64.rgba");
+    (bytes.to_vec(), 64, 64)
 }
