@@ -1,0 +1,13 @@
+[package]
+edition = "2021"
+name = "windows-link"
+version = "0.2.1"
+description = "Static-import-library bridge for windows-link on windows-gnu"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "windows_link"
+path = "src/lib.rs"
+
+[target.'cfg(all(windows, target_env = "gnu", not(target_abi = "llvm")))'.dependencies]
+windows-targets = "0.52.6"

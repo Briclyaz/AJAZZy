@@ -1,0 +1,17 @@
+[package]
+name = "ak820-hid"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ak820-proto = { path = "../ak820-proto" }
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+    "Win32_Devices_HumanInterfaceDevice",
+    "Win32_Devices_DeviceAndDriverInstallation",
+] }

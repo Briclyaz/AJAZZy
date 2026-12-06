@@ -1,0 +1,1589 @@
+use crate::win32_hid::{discover_vendor_devices, HidGroupChoice, OpenHidHandle};
+use ak820_proto::hfd_protocol::{
+    build_hfd_24g_live_rgb32_packets, build_hfd_24g_live_rgb64_packets,
+    build_hfd_calibration_poll_v2_batch, build_hfd_calibration_start_v1_packet,
+    build_hfd_calibration_start_v2_packet, build_hfd_calibration_stop_v1_packet,
+    build_hfd_calibration_stop_v2_packet, build_hfd_factory_reset_packet,
+    build_hfd_get_custom_led_packets, build_hfd_get_device_info_packets, build_hfd_get_dks_packets,
+    build_hfd_get_game_mode_packets, build_hfd_get_keymap_packets,
+    build_hfd_get_led_effect_packets, build_hfd_get_macro_dir_packets,
+    build_hfd_get_macro_read_packets, build_hfd_get_magnetic_rt_packets,
+    build_hfd_set_custom_led_packets, build_hfd_set_dks_packets, build_hfd_set_game_mode_packets,
+    build_hfd_set_keymap_packets, build_hfd_set_led_effect_packets,
+    build_hfd_set_macro_packets, build_hfd_set_magnetic_rt_packets,
+    build_hfd_set_profile_packet, build_hfd_simulation_start_packet,
+    build_hfd_simulation_stop_packet, build_hfd_usb_live_rgb_packets,
+    calculate_hfd_macro_usage_bytes, decode_hfd_keymap, default_hfd_custom_leds,
+    default_hfd_game_mode, default_hfd_led_effect, default_hfd_magnetic_rt, get_connect_type,
+    hfd_cmd, hfd_reset_subcmd, parse_hfd_async_event, parse_hfd_calibration_poll_v2_reply, parse_hfd_custom_led_data, parse_hfd_device_info,
+    parse_hfd_dks, parse_hfd_game_mode, parse_hfd_led_effect, parse_hfd_macro_blob,
+    parse_hfd_macro_directory, parse_hfd_magnetic_rt, unpack_hfd_24g_live_rgb32,
+    unpack_hfd_24g_live_rgb64, verify_hfd_set_profile_reply, HfdAsyncEvent,
+    HFD_DEFAULT_PACKET_SIZE, HFD_MAGIC_IN,
+};
+use ak820_proto::protocol::{
+    build_apply_packets, build_custom_mode_packet, build_keyboard_options_packets,
+    build_keymap_read_packets, build_read_packet, build_sync_packet, parse_keymap,
+    read_keyboard_options, resolve_protocol_family, resolve_send, KeyAssignment, KeyboardOptions,
+    CMD_READ_LIGHTING, KEYMAP_BYTES, LIGHTING_BLOCK_LEN,
+};
+use ak820_proto::report::KeyboardReads;
+use ak820_proto::store::now_millis;
+use ak820_proto::types::{
+    ConnectType, DeviceInfo, HeProfile, HfdCustomLed, HfdDeviceInfo, HfdDksEntry, HfdGameMode,
+    HfdKeyBinding, HfdLedEffect, HfdMacro, HfdMagneticAxisRT, HfdTravelSample, LightingState,
+    PacketDirection, PacketLogEntry, PacketTransport, ProtocolFamily, ProtocolFamilyResolved,
+    ReportIdMode,
+};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+const LOG_CAP: usize = 500;
+const EVISION_PACKET_GAP_MS: u64 = 30;
+
+#[derive(Clone)]
+pub struct PacketLogger {
+    inner: Arc<Mutex<LoggerState>>,
+    next_id: Arc<AtomicU64>,
+}
+
+struct LoggerState {
+    entries: VecDeque<PacketLogEntry>,
+    subs: Vec<mpsc::Sender<PacketLogEntry>>,
+}
+
+impl Default for PacketLogger {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PacketLogger {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(LoggerState {
+                entries: VecDeque::with_capacity(LOG_CAP),
+                subs: Vec::new(),
+            })),
+            next_id: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    pub fn record(&self, dir: PacketDirection, transport: PacketTransport, report_id: u8, data: Vec<u8>) {
+        let entry = PacketLogEntry {
+            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            dir,
+            transport,
+            report_id,
+            data,
+            timestamp_ms: now_millis(),
+        };
+        let mut st = self.inner.lock().unwrap();
+        if st.entries.len() >= LOG_CAP {
+            st.entries.pop_front();
+        }
+        st.entries.push_back(entry.clone());
+        st.subs.retain(|tx| tx.send(entry.clone()).is_ok());
+    }
+
+    pub fn snapshot(&self) -> Vec<PacketLogEntry> {
+        self.inner.lock().unwrap().entries.iter().cloned().collect()
+    }
+
+    pub fn clear(&self) {
+        self.inner.lock().unwrap().entries.clear();
+    }
+
+    pub fn subscribe(&self) -> mpsc::Receiver<PacketLogEntry> {
+        let (tx, rx) = mpsc::channel();
+        self.inner.lock().unwrap().subs.push(tx);
+        rx
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum HidCommand {
+    Scan {
+        custom_vid: u16,
+        show_all: bool,
+    },
+    AutoConnect {
+        preferred_vid: u16,
+        preferred_pid: u16,
+        show_all: bool,
+        protocol_setting: ProtocolFamily,
+    },
+    ConnectPath {
+        path: String,
+        protocol_setting: ProtocolFamily,
+    },
+    Disconnect,
+    ApplyEvisionLighting {
+        lighting: LightingState,
+        family: ProtocolFamilyResolved,
+        report_id_mode: ReportIdMode,
+    },
+    SendEvisionPackets {
+        packets: Vec<Vec<u8>>,
+        family: ProtocolFamilyResolved,
+        report_id_mode: ReportIdMode,
+        what: String,
+    },
+    ApplyEvisionPerKey {
+        color_packets: Vec<Vec<u8>>,
+        lighting: LightingState,
+        family: ProtocolFamilyResolved,
+        report_id_mode: ReportIdMode,
+    },
+    ReadEvisionOptions {
+        family: ProtocolFamilyResolved,
+        report_id_mode: ReportIdMode,
+    },
+    WriteEvisionOptions {
+        options: KeyboardOptions,
+        family: ProtocolFamilyResolved,
+        report_id_mode: ReportIdMode,
+    },
+    ReadEvisionKeymap {
+        family: ProtocolFamilyResolved,
+        report_id_mode: ReportIdMode,
+    },
+    WriteEvisionKeymap {
+        packets: Vec<Vec<u8>>,
+        family: ProtocolFamilyResolved,
+        report_id_mode: ReportIdMode,
+    },
+    ReadDiagnostics {
+        family: ProtocolFamilyResolved,
+        report_id_mode: ReportIdMode,
+    },
+    HfdRefreshAll,
+    HfdApplyLedEffect(HfdLedEffect),
+    HfdApplyCustomLeds(Vec<HfdCustomLed>),
+    HfdApplyGameMode(HfdGameMode),
+    HfdApplyKeymap(BTreeMap<u8, HfdKeyBinding>),
+    HfdApplyFnKeymap(BTreeMap<u8, HfdKeyBinding>),
+    HfdApplyMagneticRt {
+        entries: Vec<HfdMagneticAxisRT>,
+        rt_precision: u8,
+    },
+    HfdApplyDks(Vec<HfdDksEntry>),
+    HfdApplyMacros {
+        macros: Vec<HfdMacro>,
+        macro_space_size: u16,
+    },
+    HfdLoadFullProfile {
+        profile: HeProfile,
+        rt_precision: u8,
+        macro_space_size: u16,
+    },
+    HfdSwitchOnboardProfile(u8),
+    HfdFactoryReset(u8),
+    HfdStartCalibration {
+        frame_version: u8,
+        rt_precision: u8,
+    },
+    HfdStopCalibration {
+        frame_version: u8,
+    },
+    HfdPollCalibrationV2 {
+        slots: Vec<u8>,
+        rt_precision: u8,
+    },
+    HfdStartSimulation {
+        frame_version: u8,
+    },
+    HfdStopSimulation {
+        frame_version: u8,
+    },
+    HfdPollLiveBattery {
+        key_ids: Vec<u8>,
+        lighting_version: u8,
+        frame_version: u8,
+    },
+    Shutdown,
+}
+
+#[derive(Debug, Clone)]
+pub enum HidEvent {
+    Scanned(Vec<HidGroupChoice>),
+    Connected {
+        info: DeviceInfo,
+        family: ProtocolFamilyResolved,
+    },
+    Disconnected {
+        unplugged: bool,
+        reason: Option<String>,
+    },
+    EvisionLightingApplied,
+    EvisionPerKeyApplied,
+    EvisionOptionsRead(Option<KeyboardOptions>),
+    EvisionOptionsSaved(KeyboardOptions),
+    EvisionKeymapRead(Option<Vec<KeyAssignment>>),
+    EvisionKeymapSaved(String),
+    DiagnosticsReady(KeyboardReads),
+    HfdStateLoaded(Box<HeProfile>, HfdDeviceInfo, Option<u8>, u8),
+    HfdLedApplied(HfdLedEffect),
+    HfdCustomLedsApplied(Vec<HfdCustomLed>),
+    HfdGameModeApplied(HfdGameMode),
+    HfdKeymapApplied(BTreeMap<u8, HfdKeyBinding>),
+    HfdFnKeymapApplied(BTreeMap<u8, HfdKeyBinding>),
+    HfdMagneticRtApplied(Vec<HfdMagneticAxisRT>),
+    HfdDksApplied(Vec<HfdDksEntry>),
+    HfdMacrosApplied(Vec<HfdMacro>),
+    HfdProfileSwitched(u8),
+    HfdFactoryResetDone(u8),
+    HfdCalibrationStarted(u8),
+    HfdCalibrationStopped,
+    HfdCalibrationV2Samples(Vec<HfdTravelSample>),
+    HfdSimulationStarted,
+    HfdSimulationStopped,
+    HfdBatteryUpdated(u8),
+    HfdAsync(HfdAsyncEvent),
+    Error {
+        context: String,
+        message: String,
+    },
+}
+
+struct ActiveConnection {
+    handle: Arc<OpenHidHandle>,
+    reader_thread: Option<JoinHandle<()>>,
+    info: DeviceInfo,
+    frame_version: u8,
+}
+
+impl ActiveConnection {
+    fn close(mut self) {
+        self.handle.stop();
+        if let Some(j) = self.reader_thread.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+pub struct HidService {
+    cmd_tx: mpsc::Sender<HidCommand>,
+    pub logger: PacketLogger,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl HidService {
+    pub fn spawn<W: Fn() + Send + Sync + 'static>(
+        event_tx: mpsc::Sender<HidEvent>,
+        wake_ui: W,
+    ) -> Self {
+        let logger = PacketLogger::new();
+        let logger_clone = logger.clone();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let wake = Arc::new(wake_ui);
+        let worker = thread::spawn(move || {
+            worker_loop(cmd_rx, event_tx, logger_clone, wake);
+        });
+        Self {
+            cmd_tx,
+            logger,
+            worker: Some(worker),
+        }
+    }
+
+    pub fn send(&self, cmd: HidCommand) {
+        let _ = self.cmd_tx.send(cmd);
+    }
+}
+
+impl Drop for HidService {
+    fn drop(&mut self) {
+        let _ = self.cmd_tx.send(HidCommand::Shutdown);
+        if let Some(j) = self.worker.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+fn emit(tx: &mpsc::Sender<HidEvent>, wake: &Arc<dyn Fn() + Send + Sync>, ev: HidEvent) {
+    let _ = tx.send(ev);
+    wake();
+}
+
+fn worker_loop(
+    cmd_rx: mpsc::Receiver<HidCommand>,
+    ev_tx: mpsc::Sender<HidEvent>,
+    logger: PacketLogger,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) {
+    let mut active: Option<ActiveConnection> = None;
+
+    // Subscribe to logger for unsolicited HFD async events.
+    let async_rx = logger.subscribe();
+    let ev_tx_async = ev_tx.clone();
+    let wake_async = Arc::clone(&wake);
+    let _async_forwarder = thread::spawn(move || {
+        while let Ok(entry) = async_rx.recv() {
+            if entry.dir == PacketDirection::In {
+                if let Some(ev) = parse_hfd_async_event(&entry.data, entry.timestamp_ms) {
+                    emit(&ev_tx_async, &wake_async, HidEvent::HfdAsync(ev));
+                }
+            }
+        }
+    });
+
+    while let Ok(cmd) = cmd_rx.recv() {
+        match cmd {
+            HidCommand::Shutdown => {
+                if let Some(conn) = active.take() {
+                    conn.close();
+                }
+                break;
+            }
+            HidCommand::Scan {
+                custom_vid,
+                show_all,
+            } => {
+                let list = discover_vendor_devices(custom_vid, show_all);
+                emit(&ev_tx, &wake, HidEvent::Scanned(list));
+            }
+            HidCommand::AutoConnect {
+                preferred_vid,
+                preferred_pid,
+                show_all,
+                protocol_setting,
+            } => {
+                if let Some(conn) = active.take() {
+                    conn.close();
+                }
+                let list = discover_vendor_devices(preferred_vid, show_all);
+                let picked = list
+                    .iter()
+                    .find(|c| {
+                        c.candidate.info.vendor_id == preferred_vid
+                            && (preferred_pid == 0 || c.candidate.info.product_id == preferred_pid)
+                            && c.matched_vendor
+                    })
+                    .or_else(|| list.iter().find(|c| c.matched_vendor))
+                    .or_else(|| list.first())
+                    .cloned();
+                if let Some(choice) = picked {
+                    connect_choice(choice, protocol_setting, &mut active, &ev_tx, &logger, &wake);
+                } else {
+                    emit(
+                        &ev_tx,
+                        &wake,
+                        HidEvent::Error {
+                            context: "connect".into(),
+                            message: "No supported AK820 HID keyboard or 2.4G dongle found.".into(),
+                        },
+                    );
+                }
+            }
+            HidCommand::ConnectPath {
+                path,
+                protocol_setting,
+            } => {
+                if let Some(conn) = active.take() {
+                    conn.close();
+                }
+                let list = discover_vendor_devices(0x320f, true);
+                if let Some(choice) = list.into_iter().find(|c| c.candidate.path == path) {
+                    connect_choice(choice, protocol_setting, &mut active, &ev_tx, &logger, &wake);
+                } else {
+                    emit(
+                        &ev_tx,
+                        &wake,
+                        HidEvent::Error {
+                            context: "connect".into(),
+                            message: "Selected HID device is no longer attached.".into(),
+                        },
+                    );
+                }
+            }
+            HidCommand::Disconnect => {
+                if let Some(conn) = active.take() {
+                    conn.close();
+                }
+                emit(
+                    &ev_tx,
+                    &wake,
+                    HidEvent::Disconnected {
+                        unplugged: false,
+                        reason: None,
+                    },
+                );
+            }
+            HidCommand::ApplyEvisionLighting {
+                lighting,
+                family,
+                report_id_mode,
+            } => {
+                let Some(conn) = active.as_ref() else {
+                    let pkt_size = HFD_DEFAULT_PACKET_SIZE;
+                    for pkt in build_apply_packets(lighting, family, None, pkt_size) {
+                        logger.record(PacketDirection::Out, PacketTransport::Output, 0, pkt);
+                    }
+                    emit(&ev_tx, &wake, HidEvent::EvisionLightingApplied);
+                    continue;
+                };
+                if family == ProtocolFamilyResolved::Hfd {
+                    let pkt_size = conn.info.packet_size.unwrap_or(HFD_DEFAULT_PACKET_SIZE);
+                    let pkts = build_apply_packets(lighting, family, None, pkt_size);
+                    match send_hfd_checked(conn, &logger, hfd_cmd::SET_LED_EFFECT, &pkts, conn.frame_version) {
+                        Ok(_) => emit(&ev_tx, &wake, HidEvent::EvisionLightingApplied),
+                        Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "apply".into(), message: m }),
+                    }
+                } else {
+                    let base = read_evision_lighting_block(conn, &logger, report_id_mode, family);
+                    let pkts = build_apply_packets(lighting, family, base.as_deref(), 64);
+                    match send_evision_packets(conn, &logger, &pkts, family, report_id_mode) {
+                        Ok(()) => emit(&ev_tx, &wake, HidEvent::EvisionLightingApplied),
+                        Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "apply".into(), message: m }),
+                    }
+                }
+            }
+            HidCommand::SendEvisionPackets {
+                packets,
+                family,
+                report_id_mode,
+                what,
+            } => {
+                let Some(conn) = active.as_ref() else {
+                    for pkt in packets {
+                        logger.record(PacketDirection::Out, PacketTransport::Output, 0, pkt);
+                    }
+                    emit(&ev_tx, &wake, HidEvent::EvisionKeymapSaved(what));
+                    continue;
+                };
+                match send_evision_packets(conn, &logger, &packets, family, report_id_mode) {
+                    Ok(()) => emit(&ev_tx, &wake, HidEvent::EvisionKeymapSaved(what)),
+                    Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "send".into(), message: m }),
+                }
+            }
+            HidCommand::ApplyEvisionPerKey {
+                color_packets,
+                lighting,
+                family,
+                report_id_mode,
+            } => {
+                let Some(conn) = active.as_ref() else {
+                    for pkt in color_packets {
+                        logger.record(PacketDirection::Out, PacketTransport::Output, 0, pkt);
+                    }
+                    emit(&ev_tx, &wake, HidEvent::EvisionPerKeyApplied);
+                    continue;
+                };
+                let base = read_evision_lighting_block(conn, &logger, report_id_mode, family);
+                let mut all = color_packets;
+                all.extend(build_custom_mode_packet(lighting, base.as_deref()));
+                match send_evision_packets(conn, &logger, &all, family, report_id_mode) {
+                    Ok(()) => emit(&ev_tx, &wake, HidEvent::EvisionPerKeyApplied),
+                    Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "perkey".into(), message: m }),
+                }
+            }
+            HidCommand::ReadEvisionOptions {
+                family,
+                report_id_mode,
+            } => {
+                let opt = active
+                    .as_ref()
+                    .and_then(|conn| read_evision_lighting_block(conn, &logger, report_id_mode, family))
+                    .map(|block| read_keyboard_options(&block));
+                emit(&ev_tx, &wake, HidEvent::EvisionOptionsRead(opt));
+            }
+            HidCommand::WriteEvisionOptions {
+                options,
+                family,
+                report_id_mode,
+            } => {
+                let Some(conn) = active.as_ref() else {
+                    emit(&ev_tx, &wake, HidEvent::Error {
+                        context: "options".into(),
+                        message: "Connect the keyboard first.".into(),
+                    });
+                    continue;
+                };
+                let Some(block) = read_evision_lighting_block(conn, &logger, report_id_mode, family) else {
+                    emit(&ev_tx, &wake, HidEvent::Error {
+                        context: "options".into(),
+                        message: "Keyboard did not answer lighting block read.".into(),
+                    });
+                    continue;
+                };
+                let pkts = build_keyboard_options_packets(&block, options);
+                match send_evision_packets(conn, &logger, &pkts, family, report_id_mode) {
+                    Ok(()) => emit(&ev_tx, &wake, HidEvent::EvisionOptionsSaved(options)),
+                    Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "options".into(), message: m }),
+                }
+            }
+            HidCommand::ReadEvisionKeymap {
+                family,
+                report_id_mode,
+            } => {
+                let km = active
+                    .as_ref()
+                    .and_then(|conn| read_evision_keymap_inner(conn, &logger, report_id_mode, family));
+                emit(&ev_tx, &wake, HidEvent::EvisionKeymapRead(km));
+            }
+            HidCommand::WriteEvisionKeymap {
+                packets,
+                family,
+                report_id_mode,
+            } => {
+                let Some(conn) = active.as_ref() else {
+                    for pkt in packets {
+                        logger.record(PacketDirection::Out, PacketTransport::Output, 0, pkt);
+                    }
+                    emit(&ev_tx, &wake, HidEvent::EvisionKeymapSaved("keymap".into()));
+                    continue;
+                };
+                match send_evision_packets(conn, &logger, &packets, family, report_id_mode) {
+                    Ok(()) => {
+                        let back = read_evision_keymap_inner(conn, &logger, report_id_mode, family);
+                        emit(&ev_tx, &wake, HidEvent::EvisionKeymapRead(back));
+                        emit(&ev_tx, &wake, HidEvent::EvisionKeymapSaved("keymap".into()));
+                    }
+                    Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "keymap".into(), message: m }),
+                }
+            }
+            HidCommand::ReadDiagnostics {
+                family,
+                report_id_mode,
+            } => {
+                let mut reads = KeyboardReads::default();
+                if let Some(conn) = active.as_mut() {
+                    if family == ProtocolFamilyResolved::Hfd {
+                        if let Ok((profile, di, bat, chg)) = hfd_refresh_all_inner(conn, &logger) {
+                            reads.hfd_device_info = Some(di);
+                            reads.hfd_game_mode = Some(profile.game_mode);
+                            reads.hfd_led_effect = Some(profile.lighting);
+                            reads.hfd_keymap_count = Some(profile.keymap.len());
+                            if let Some(b) = bat {
+                                reads.hfd_battery = Some((b, chg == 1));
+                            }
+                        }
+                    } else {
+                        reads.info_block =
+                            read_evision_reply(conn, &logger, report_id_mode, family, &build_sync_packet(), 0x22, 300);
+                        reads.lighting = read_evision_lighting_block(conn, &logger, report_id_mode, family);
+                        reads.keymap = read_evision_keymap_inner(conn, &logger, report_id_mode, family);
+                    }
+                }
+                emit(&ev_tx, &wake, HidEvent::DiagnosticsReady(reads));
+            }
+            HidCommand::HfdRefreshAll => {
+                if let Some(conn) = active.as_mut() {
+                    match hfd_refresh_all_inner(conn, &logger) {
+                        Ok((profile, di, bat, chg)) => {
+                            emit(
+                                &ev_tx,
+                                &wake,
+                                HidEvent::HfdStateLoaded(Box::new(profile), di, bat, chg),
+                            );
+                        }
+                        Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "hfd_refresh".into(), message: m }),
+                    }
+                }
+            }
+            HidCommand::HfdApplyLedEffect(eff) => {
+                let Some(conn) = active.as_ref() else {
+                    let pkts = build_hfd_set_led_effect_packets(&eff, HFD_DEFAULT_PACKET_SIZE);
+                    for p in pkts {
+                        logger.record(PacketDirection::Out, PacketTransport::Output, 0, p);
+                    }
+                    emit(&ev_tx, &wake, HidEvent::HfdLedApplied(eff));
+                    continue;
+                };
+                let pkts = build_hfd_set_led_effect_packets(&eff, conn_pkt_size(conn));
+                match send_hfd_checked(conn, &logger, hfd_cmd::SET_LED_EFFECT, &pkts, conn.frame_version) {
+                    Ok(_) => emit(&ev_tx, &wake, HidEvent::HfdLedApplied(eff)),
+                    Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "led".into(), message: m }),
+                }
+            }
+            HidCommand::HfdApplyCustomLeds(leds) => {
+                let Some(conn) = active.as_ref() else {
+                    for p in build_hfd_set_custom_led_packets(&leds, HFD_DEFAULT_PACKET_SIZE) {
+                        logger.record(PacketDirection::Out, PacketTransport::Output, 0, p);
+                    }
+                    emit(&ev_tx, &wake, HidEvent::HfdCustomLedsApplied(leds));
+                    continue;
+                };
+                let pkts = build_hfd_set_custom_led_packets(&leds, conn_pkt_size(conn));
+                match send_hfd_checked(conn, &logger, hfd_cmd::SET_CUSTOM_LED_DATA, &pkts, conn.frame_version) {
+                    Ok(_) => emit(&ev_tx, &wake, HidEvent::HfdCustomLedsApplied(leds)),
+                    Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "perkey".into(), message: m }),
+                }
+            }
+            HidCommand::HfdApplyGameMode(gm) => {
+                let Some(conn) = active.as_ref() else {
+                    for p in build_hfd_set_game_mode_packets(&gm, HFD_DEFAULT_PACKET_SIZE) {
+                        logger.record(PacketDirection::Out, PacketTransport::Output, 0, p);
+                    }
+                    emit(&ev_tx, &wake, HidEvent::HfdGameModeApplied(gm));
+                    continue;
+                };
+                let pkts = build_hfd_set_game_mode_packets(&gm, conn_pkt_size(conn));
+                match send_hfd_checked(conn, &logger, hfd_cmd::SET_GAME_MODE, &pkts, conn.frame_version) {
+                    Ok(_) => emit(&ev_tx, &wake, HidEvent::HfdGameModeApplied(gm)),
+                    Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "gamemode".into(), message: m }),
+                }
+            }
+            HidCommand::HfdApplyKeymap(km) => {
+                let Some(conn) = active.as_ref() else {
+                    for p in build_hfd_set_keymap_packets(&km, false, HFD_DEFAULT_PACKET_SIZE) {
+                        logger.record(PacketDirection::Out, PacketTransport::Output, 0, p);
+                    }
+                    emit(&ev_tx, &wake, HidEvent::HfdKeymapApplied(km));
+                    continue;
+                };
+                let pkts = build_hfd_set_keymap_packets(&km, false, conn_pkt_size(conn));
+                match send_hfd_checked(conn, &logger, hfd_cmd::SET_KEY, &pkts, conn.frame_version) {
+                    Ok(_) => emit(&ev_tx, &wake, HidEvent::HfdKeymapApplied(km)),
+                    Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "keymap".into(), message: m }),
+                }
+            }
+            HidCommand::HfdApplyFnKeymap(km) => {
+                let Some(conn) = active.as_ref() else {
+                    for p in build_hfd_set_keymap_packets(&km, true, HFD_DEFAULT_PACKET_SIZE) {
+                        logger.record(PacketDirection::Out, PacketTransport::Output, 0, p);
+                    }
+                    emit(&ev_tx, &wake, HidEvent::HfdFnKeymapApplied(km));
+                    continue;
+                };
+                let pkts = build_hfd_set_keymap_packets(&km, true, conn_pkt_size(conn));
+                match send_hfd_checked(conn, &logger, hfd_cmd::SET_FN_KEY, &pkts, conn.frame_version) {
+                    Ok(_) => emit(&ev_tx, &wake, HidEvent::HfdFnKeymapApplied(km)),
+                    Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "fnkeymap".into(), message: m }),
+                }
+            }
+            HidCommand::HfdApplyMagneticRt {
+                entries,
+                rt_precision,
+            } => {
+                let Some(conn) = active.as_ref() else {
+                    for p in build_hfd_set_magnetic_rt_packets(&entries, rt_precision, HFD_DEFAULT_PACKET_SIZE) {
+                        logger.record(PacketDirection::Out, PacketTransport::Output, 0, p);
+                    }
+                    emit(&ev_tx, &wake, HidEvent::HfdMagneticRtApplied(entries));
+                    continue;
+                };
+                let pkts = build_hfd_set_magnetic_rt_packets(&entries, rt_precision, conn_pkt_size(conn));
+                match send_hfd_checked(conn, &logger, hfd_cmd::SET_MAGNETIC_AXIS_RT, &pkts, conn.frame_version) {
+                    Ok(_) => emit(&ev_tx, &wake, HidEvent::HfdMagneticRtApplied(entries)),
+                    Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "rt".into(), message: m }),
+                }
+            }
+            HidCommand::HfdApplyDks(dks) => {
+                let Some(conn) = active.as_ref() else {
+                    for p in build_hfd_set_dks_packets(&dks, HFD_DEFAULT_PACKET_SIZE) {
+                        logger.record(PacketDirection::Out, PacketTransport::Output, 0, p);
+                    }
+                    emit(&ev_tx, &wake, HidEvent::HfdDksApplied(dks));
+                    continue;
+                };
+                let pkts = build_hfd_set_dks_packets(&dks, conn_pkt_size(conn));
+                match send_hfd_checked(conn, &logger, hfd_cmd::SET_MAGNETIC_AXIS_DKS_DATA, &pkts, conn.frame_version) {
+                    Ok(_) => emit(&ev_tx, &wake, HidEvent::HfdDksApplied(dks)),
+                    Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "dks".into(), message: m }),
+                }
+            }
+            HidCommand::HfdApplyMacros {
+                macros,
+                macro_space_size,
+            } => {
+                let usage = calculate_hfd_macro_usage_bytes(&macros);
+                if macro_space_size > 0 && usage > macro_space_size as usize {
+                    emit(&ev_tx, &wake, HidEvent::Error {
+                        context: "macros".into(),
+                        message: format!("Macros exceed device macro storage ({usage} / {macro_space_size} bytes)."),
+                    });
+                    continue;
+                }
+                let Some(conn) = active.as_ref() else {
+                    let enc = build_hfd_set_macro_packets(&macros, HFD_DEFAULT_PACKET_SIZE);
+                    for p in enc.directory_packets.into_iter().chain(enc.blob_packets) {
+                        logger.record(PacketDirection::Out, PacketTransport::Output, 0, p);
+                    }
+                    emit(&ev_tx, &wake, HidEvent::HfdMacrosApplied(macros));
+                    continue;
+                };
+                let enc = build_hfd_set_macro_packets(&macros, conn_pkt_size(conn));
+                let res = send_hfd_checked(conn, &logger, hfd_cmd::SET_MACRO, &enc.directory_packets, conn.frame_version)
+                    .and_then(|_| {
+                        if enc.blob_packets.is_empty() {
+                            Ok(())
+                        } else {
+                            send_hfd_checked(conn, &logger, hfd_cmd::SET_MACRO, &enc.blob_packets, conn.frame_version)
+                                .map(|_| ())
+                        }
+                    });
+                match res {
+                    Ok(_) => emit(&ev_tx, &wake, HidEvent::HfdMacrosApplied(macros)),
+                    Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "macros".into(), message: m }),
+                }
+            }
+            HidCommand::HfdLoadFullProfile {
+                profile,
+                rt_precision,
+                macro_space_size,
+            } => {
+                let Some(conn) = active.as_ref() else {
+                    emit(&ev_tx, &wake, HidEvent::HfdGameModeApplied(profile.game_mode));
+                    emit(&ev_tx, &wake, HidEvent::HfdLedApplied(profile.lighting));
+                    emit(&ev_tx, &wake, HidEvent::HfdCustomLedsApplied(profile.custom_leds));
+                    emit(&ev_tx, &wake, HidEvent::HfdKeymapApplied(profile.keymap));
+                    emit(&ev_tx, &wake, HidEvent::HfdFnKeymapApplied(profile.fn_keymap));
+                    emit(&ev_tx, &wake, HidEvent::HfdMagneticRtApplied(profile.magnetic_axis_rt));
+                    emit(&ev_tx, &wake, HidEvent::HfdDksApplied(profile.dks));
+                    emit(&ev_tx, &wake, HidEvent::HfdMacrosApplied(profile.macros));
+                    continue;
+                };
+                let ps = conn_pkt_size(conn);
+                let fv = conn.frame_version;
+                let usage = calculate_hfd_macro_usage_bytes(&profile.macros);
+                if macro_space_size > 0 && usage > macro_space_size as usize {
+                    emit(&ev_tx, &wake, HidEvent::Error {
+                        context: "profile".into(),
+                        message: format!("Macros exceed device macro storage ({usage} / {macro_space_size} bytes)."),
+                    });
+                    continue;
+                }
+                let res = send_hfd_checked(conn, &logger, hfd_cmd::SET_GAME_MODE, &build_hfd_set_game_mode_packets(&profile.game_mode, ps), fv)
+                    .and_then(|_| send_hfd_checked(conn, &logger, hfd_cmd::SET_LED_EFFECT, &build_hfd_set_led_effect_packets(&profile.lighting, ps), fv))
+                    .and_then(|_| send_hfd_checked(conn, &logger, hfd_cmd::SET_CUSTOM_LED_DATA, &build_hfd_set_custom_led_packets(&profile.custom_leds, ps), fv))
+                    .and_then(|_| send_hfd_checked(conn, &logger, hfd_cmd::SET_KEY, &build_hfd_set_keymap_packets(&profile.keymap, false, ps), fv))
+                    .and_then(|_| send_hfd_checked(conn, &logger, hfd_cmd::SET_FN_KEY, &build_hfd_set_keymap_packets(&profile.fn_keymap, true, ps), fv))
+                    .and_then(|_| send_hfd_checked(conn, &logger, hfd_cmd::SET_MAGNETIC_AXIS_RT, &build_hfd_set_magnetic_rt_packets(&profile.magnetic_axis_rt, rt_precision, ps), fv))
+                    .and_then(|_| send_hfd_checked(conn, &logger, hfd_cmd::SET_MAGNETIC_AXIS_DKS_DATA, &build_hfd_set_dks_packets(&profile.dks, ps), fv))
+                    .and_then(|_| {
+                        let enc = build_hfd_set_macro_packets(&profile.macros, ps);
+                        send_hfd_checked(conn, &logger, hfd_cmd::SET_MACRO, &enc.directory_packets, fv)?;
+                        if !enc.blob_packets.is_empty() {
+                            send_hfd_checked(conn, &logger, hfd_cmd::SET_MACRO, &enc.blob_packets, fv)?;
+                        }
+                        Ok(())
+                    });
+                match res {
+                    Ok(_) => {
+                        emit(&ev_tx, &wake, HidEvent::HfdGameModeApplied(profile.game_mode));
+                        emit(&ev_tx, &wake, HidEvent::HfdLedApplied(profile.lighting));
+                        emit(&ev_tx, &wake, HidEvent::HfdCustomLedsApplied(profile.custom_leds));
+                        emit(&ev_tx, &wake, HidEvent::HfdKeymapApplied(profile.keymap));
+                        emit(&ev_tx, &wake, HidEvent::HfdFnKeymapApplied(profile.fn_keymap));
+                        emit(&ev_tx, &wake, HidEvent::HfdMagneticRtApplied(profile.magnetic_axis_rt));
+                        emit(&ev_tx, &wake, HidEvent::HfdDksApplied(profile.dks));
+                        emit(&ev_tx, &wake, HidEvent::HfdMacrosApplied(profile.macros));
+                    }
+                    Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "profile".into(), message: m }),
+                }
+            }
+            HidCommand::HfdSwitchOnboardProfile(slot) => {
+                let Some(conn) = active.as_mut() else {
+                    emit(&ev_tx, &wake, HidEvent::HfdProfileSwitched(slot));
+                    continue;
+                };
+                let pkt = build_hfd_set_profile_packet(slot, conn_pkt_size(conn), false);
+                match run_hfd_tx(conn, &logger, hfd_cmd::SET_PROFILE, &[pkt], 0, 3, 500, false, false, true, false) {
+                    Ok(Some(res)) if verify_hfd_set_profile_reply(&res.payload, slot, false) => {
+                        emit(&ev_tx, &wake, HidEvent::HfdProfileSwitched(slot));
+                        if let Ok((profile, di, bat, chg)) = hfd_refresh_all_inner(conn, &logger) {
+                            emit(&ev_tx, &wake, HidEvent::HfdStateLoaded(Box::new(profile), di, bat, chg));
+                        }
+                    }
+                    Ok(_) => emit(&ev_tx, &wake, HidEvent::Error {
+                        context: "profile_switch".into(),
+                        message: format!("Keyboard did not confirm profile slot {}.", slot + 1),
+                    }),
+                    Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "profile_switch".into(), message: m }),
+                }
+            }
+            HidCommand::HfdFactoryReset(subcmd) => {
+                let Some(conn) = active.as_mut() else {
+                    logger.record(
+                        PacketDirection::Out,
+                        PacketTransport::Output,
+                        0,
+                        build_hfd_factory_reset_packet(subcmd, HFD_DEFAULT_PACKET_SIZE),
+                    );
+                    emit(&ev_tx, &wake, HidEvent::HfdFactoryResetDone(subcmd));
+                    continue;
+                };
+                let pkt = build_hfd_factory_reset_packet(subcmd, conn_pkt_size(conn));
+                match run_hfd_tx(conn, &logger, hfd_cmd::SET_FACTORY_RESET, &[pkt], 0, 1, 500, false, true, false, false) {
+                    Ok(_) => {
+                        thread::sleep(Duration::from_millis(100));
+                        emit(&ev_tx, &wake, HidEvent::HfdFactoryResetDone(subcmd));
+                        if subcmd != hfd_reset_subcmd::CLEAR_CALIBRATION {
+                            if let Ok((profile, di, bat, chg)) = hfd_refresh_all_inner(conn, &logger) {
+                                emit(&ev_tx, &wake, HidEvent::HfdStateLoaded(Box::new(profile), di, bat, chg));
+                            }
+                        }
+                    }
+                    Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "reset".into(), message: m }),
+                }
+            }
+            HidCommand::HfdStartCalibration { frame_version, .. } => {
+                let version = if frame_version == 1 { 2 } else { 1 };
+                let Some(conn) = active.as_ref() else {
+                    emit(&ev_tx, &wake, HidEvent::HfdCalibrationStarted(version));
+                    continue;
+                };
+                let ps = conn_pkt_size(conn);
+                let (cmd, pkt) = if version == 2 {
+                    (hfd_cmd::SET_CALIBRATION_ON_V2, build_hfd_calibration_start_v2_packet(ps))
+                } else {
+                    (hfd_cmd::SET_CALIBRATION_ON, build_hfd_calibration_start_v1_packet(ps))
+                };
+                match run_hfd_tx(conn, &logger, cmd, &[pkt], 0, 3, 500, false, false, false, true) {
+                    Ok(Some(_)) => emit(&ev_tx, &wake, HidEvent::HfdCalibrationStarted(version)),
+                    Ok(None) => emit(&ev_tx, &wake, HidEvent::Error { context: "cal".into(), message: "Calibration start timed out.".into() }),
+                    Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "cal".into(), message: m }),
+                }
+            }
+            HidCommand::HfdStopCalibration { frame_version } => {
+                let Some(conn) = active.as_ref() else {
+                    emit(&ev_tx, &wake, HidEvent::HfdCalibrationStopped);
+                    continue;
+                };
+                let ps = conn_pkt_size(conn);
+                let (cmd, pkt) = if frame_version == 1 {
+                    (hfd_cmd::SET_CALIBRATION_OFF_V2, build_hfd_calibration_stop_v2_packet(ps))
+                } else {
+                    (hfd_cmd::SET_CALIBRATION_OFF, build_hfd_calibration_stop_v1_packet(ps))
+                };
+                let _ = run_hfd_tx(conn, &logger, cmd, &[pkt], 0, 1, 500, false, true, false, false);
+                emit(&ev_tx, &wake, HidEvent::HfdCalibrationStopped);
+            }
+            HidCommand::HfdPollCalibrationV2 { slots, rt_precision } => {
+                let Some(conn) = active.as_ref() else {
+                    continue;
+                };
+                let ps = conn_pkt_size(conn);
+                let now = now_millis();
+                let mut samples = Vec::new();
+                for (batch_idx, chunk) in slots.chunks(7).enumerate() {
+                    let (_, pkts) = build_hfd_calibration_poll_v2_batch(chunk, batch_idx, ps);
+                    if let Ok(Some(res)) = run_hfd_tx(
+                        conn,
+                        &logger,
+                        hfd_cmd::GET_MAGNETIC_AXIS_STATUS,
+                        &pkts,
+                        56,
+                        2,
+                        400,
+                        true,
+                        false,
+                        false,
+                        false,
+                    ) {
+                        samples.extend(parse_hfd_calibration_poll_v2_reply(chunk, &res.payload, rt_precision, now));
+                    }
+                }
+                if !samples.is_empty() {
+                    emit(&ev_tx, &wake, HidEvent::HfdCalibrationV2Samples(samples));
+                }
+            }
+            HidCommand::HfdStartSimulation { frame_version: _ } => {
+                let Some(conn) = active.as_ref() else {
+                    emit(&ev_tx, &wake, HidEvent::HfdSimulationStarted);
+                    continue;
+                };
+                let pkt = build_hfd_simulation_start_packet(conn_pkt_size(conn));
+                match run_hfd_tx(conn, &logger, hfd_cmd::SET_SIMULATION_TEST_ON, &[pkt], 0, 3, 500, false, false, false, true) {
+                    Ok(Some(_)) => emit(&ev_tx, &wake, HidEvent::HfdSimulationStarted),
+                    Ok(None) => emit(&ev_tx, &wake, HidEvent::Error { context: "sim".into(), message: "Travel test start timed out.".into() }),
+                    Err(m) => emit(&ev_tx, &wake, HidEvent::Error { context: "sim".into(), message: m }),
+                }
+            }
+            HidCommand::HfdStopSimulation { frame_version: _ } => {
+                let Some(conn) = active.as_ref() else {
+                    emit(&ev_tx, &wake, HidEvent::HfdSimulationStopped);
+                    continue;
+                };
+                let pkt = build_hfd_simulation_stop_packet(conn_pkt_size(conn));
+                let _ = run_hfd_tx(conn, &logger, hfd_cmd::SET_SIMULATION_TEST_OFF, &[pkt], 0, 1, 500, false, true, false, false);
+                emit(&ev_tx, &wake, HidEvent::HfdSimulationStopped);
+            }
+            HidCommand::HfdPollLiveBattery {
+                key_ids,
+                lighting_version,
+                frame_version: _,
+            } => {
+                let Some(conn) = active.as_ref() else {
+                    continue;
+                };
+                let ps = conn_pkt_size(conn);
+                let ct = conn
+                    .info
+                    .connect_type
+                    .unwrap_or_else(|| get_connect_type(conn.info.vendor_id, conn.info.product_id));
+                if ct == ConnectType::Dongle24g {
+                    if lighting_version == 1 && ps == 64 {
+                        let pkts = build_hfd_24g_live_rgb64_packets(&key_ids);
+                        if let Ok(Some(res)) = run_hfd_tx(conn, &logger, hfd_cmd::GET_ALL_LIGHTS_RGB_24G_64_BYTE, &pkts, 0, 2, 400, true, false, false, true) {
+                            let (bat, _) = unpack_hfd_24g_live_rgb64(&res.replies, &key_ids);
+                            emit(&ev_tx, &wake, HidEvent::HfdBatteryUpdated(bat));
+                        }
+                    } else {
+                        let pkts = build_hfd_24g_live_rgb32_packets(key_ids.len());
+                        if let Ok(Some(res)) = run_hfd_tx(conn, &logger, hfd_cmd::GET_ALL_LIGHTS_RGB_24G, &pkts, 0, 2, 400, false, false, true, false) {
+                            let (bat, _) = unpack_hfd_24g_live_rgb32(&res.replies, &key_ids);
+                            emit(&ev_tx, &wake, HidEvent::HfdBatteryUpdated(bat));
+                        }
+                    }
+                } else {
+                    let pkts = build_hfd_usb_live_rgb_packets(ps);
+                    let _ = run_hfd_tx(conn, &logger, hfd_cmd::GET_ALL_LIGHTS_RGB, &pkts, 512, 1, 400, true, false, false, false);
+                }
+            }
+        }
+    }
+}
+
+fn conn_pkt_size(conn: &ActiveConnection) -> usize {
+    conn.info.packet_size.unwrap_or(HFD_DEFAULT_PACKET_SIZE)
+}
+
+fn connect_choice(
+    choice: HidGroupChoice,
+    protocol_setting: ProtocolFamily,
+    active: &mut Option<ActiveConnection>,
+    ev_tx: &mpsc::Sender<HidEvent>,
+    logger: &PacketLogger,
+    wake: &Arc<dyn Fn() + Send + Sync>,
+) {
+    let info = choice.candidate.info.clone();
+    match OpenHidHandle::open(choice.candidate) {
+        Ok(handle) => {
+            let handle = Arc::new(handle);
+            let h_reader = Arc::clone(&handle);
+            let l_reader = logger.clone();
+            let ev_disc = ev_tx.clone();
+            let wake_disc = Arc::clone(wake);
+            let reader_thread = thread::spawn(move || {
+                h_reader.read_loop(
+                    |rid, payload| {
+                        l_reader.record(PacketDirection::In, PacketTransport::Input, rid, payload);
+                    },
+                    |reason| {
+                        emit(
+                            &ev_disc,
+                            &wake_disc,
+                            HidEvent::Disconnected {
+                                unplugged: true,
+                                reason: Some(reason),
+                            },
+                        );
+                    },
+                );
+            });
+            let family = resolve_protocol_family(
+                protocol_setting,
+                Some(info.vendor_id),
+                Some(info.product_id),
+                info.usage_page,
+            );
+            let mut conn = ActiveConnection {
+                handle,
+                reader_thread: Some(reader_thread),
+                info: info.clone(),
+                frame_version: 0,
+            };
+            emit(ev_tx, wake, HidEvent::Connected { info, family });
+
+            if family == ProtocolFamilyResolved::Hfd {
+                match hfd_refresh_all_inner(&mut conn, logger) {
+                    Ok((profile, di, bat, chg)) => {
+                        emit(
+                            ev_tx,
+                            wake,
+                            HidEvent::HfdStateLoaded(Box::new(profile), di, bat, chg),
+                        );
+                    }
+                    Err(m) => {
+                        emit(
+                            ev_tx,
+                            wake,
+                            HidEvent::Error {
+                                context: "hfd_refresh".into(),
+                                message: m,
+                            },
+                        );
+                    }
+                }
+            }
+            *active = Some(conn);
+        }
+        Err(m) => {
+            emit(
+                ev_tx,
+                wake,
+                HidEvent::Error {
+                    context: "connect".into(),
+                    message: m,
+                },
+            );
+        }
+    }
+}
+
+fn send_packet_low(
+    conn: &ActiveConnection,
+    logger: &PacketLogger,
+    report_id_mode: ReportIdMode,
+    pkt: &[u8],
+    family: ProtocolFamilyResolved,
+) -> Result<(), String> {
+    match family {
+        ProtocolFamilyResolved::Sonix => {
+            let ids = if conn.info.feature_report_ids.is_empty() {
+                vec![0]
+            } else {
+                conn.info.feature_report_ids.clone()
+            };
+            let effective = if report_id_mode == ReportIdMode::Auto {
+                ReportIdMode::Payload
+            } else {
+                report_id_mode
+            };
+            let (rid, data) = resolve_send(pkt, effective, &ids);
+            let sent = conn.handle.send_feature_report(rid, &data)?;
+            logger.record(PacketDirection::Out, PacketTransport::Feature, rid, sent);
+            Ok(())
+        }
+        ProtocolFamilyResolved::Hfd => {
+            let sent = conn.handle.write_output_report(0, pkt)?;
+            logger.record(PacketDirection::Out, PacketTransport::Output, 0, sent);
+            Ok(())
+        }
+        ProtocolFamilyResolved::Evision => {
+            let use_output = !conn.info.output_report_ids.is_empty()
+                || conn.info.feature_report_ids.is_empty();
+            let ids = if use_output {
+                &conn.info.output_report_ids
+            } else {
+                &conn.info.feature_report_ids
+            };
+            let (mut rid, mut data) = resolve_send(pkt, report_id_mode, ids);
+            if use_output
+                && report_id_mode == ReportIdMode::Auto
+                && ids.is_empty()
+                && conn.handle.candidate.output_report_byte_len == pkt.len()
+                && !pkt.is_empty()
+            {
+                rid = pkt[0];
+                data = pkt[1..].to_vec();
+            }
+            if use_output {
+                let sent = conn.handle.write_output_report(rid, &data)?;
+                logger.record(PacketDirection::Out, PacketTransport::Output, rid, sent);
+            } else {
+                let sent = conn.handle.send_feature_report(rid, &data)?;
+                logger.record(PacketDirection::Out, PacketTransport::Feature, rid, sent);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn send_evision_packets(
+    conn: &ActiveConnection,
+    logger: &PacketLogger,
+    packets: &[Vec<u8>],
+    family: ProtocolFamilyResolved,
+    report_id_mode: ReportIdMode,
+) -> Result<(), String> {
+    for (i, pkt) in packets.iter().enumerate() {
+        if i > 0 {
+            thread::sleep(Duration::from_millis(EVISION_PACKET_GAP_MS));
+        }
+        send_packet_low(conn, logger, report_id_mode, pkt, family)?;
+    }
+    Ok(())
+}
+
+fn read_evision_reply(
+    conn: &ActiveConnection,
+    logger: &PacketLogger,
+    report_id_mode: ReportIdMode,
+    family: ProtocolFamilyResolved,
+    pkt: &[u8],
+    len: usize,
+    timeout_ms: u64,
+) -> Option<Vec<u8>> {
+    if family != ProtocolFamilyResolved::Evision {
+        return None;
+    }
+    let rx = logger.subscribe();
+    if send_packet_low(conn, logger, report_id_mode, pkt, family).is_err() {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return None;
+        }
+        let Ok(entry) = rx.recv_timeout(rem) else {
+            return None;
+        };
+        if entry.dir != PacketDirection::In {
+            continue;
+        }
+        let d = if entry.report_id == 0 {
+            entry.data.get(1..).unwrap_or(&[])
+        } else {
+            &entry.data
+        };
+        if d.len() < 7 + len {
+            continue;
+        }
+        if d[2] == pkt[3] && d[3] == pkt[4] && d[4] == pkt[5] && d[5] == pkt[6] {
+            return Some(d[7..7 + len].to_vec());
+        }
+    }
+}
+
+fn read_evision_lighting_block(
+    conn: &ActiveConnection,
+    logger: &PacketLogger,
+    report_id_mode: ReportIdMode,
+    family: ProtocolFamilyResolved,
+) -> Option<Vec<u8>> {
+    read_evision_reply(
+        conn,
+        logger,
+        report_id_mode,
+        family,
+        &build_read_packet(CMD_READ_LIGHTING, LIGHTING_BLOCK_LEN as u8, 0),
+        LIGHTING_BLOCK_LEN,
+        300,
+    )
+}
+
+fn read_evision_keymap_inner(
+    conn: &ActiveConnection,
+    logger: &PacketLogger,
+    report_id_mode: ReportIdMode,
+    family: ProtocolFamilyResolved,
+) -> Option<Vec<KeyAssignment>> {
+    let mut out = vec![0u8; KEYMAP_BYTES];
+    for req in build_keymap_read_packets() {
+        let off = (req[5] as usize) | ((req[6] as usize) << 8);
+        let len = req[4] as usize;
+        let chunk = read_evision_reply(conn, logger, report_id_mode, family, &req, len, 400)?;
+        let take = chunk.len().min(len).min(KEYMAP_BYTES.saturating_sub(off));
+        out[off..off + take].copy_from_slice(&chunk[..take]);
+    }
+    parse_keymap(&out)
+}
+
+struct HfdTxResult {
+    payload: Vec<u8>,
+    replies: Vec<Vec<u8>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_hfd_tx(
+    conn: &ActiveConnection,
+    logger: &PacketLogger,
+    cmd: u8,
+    packets: &[Vec<u8>],
+    expected_length: usize,
+    max_retries: usize,
+    timeout_ms: u64,
+    check_addr: bool,
+    no_reply: bool,
+    custom_header_reply: bool,
+    raw_reply: bool,
+) -> Result<Option<HfdTxResult>, String> {
+    if no_reply {
+        for pkt in packets {
+            let sent = conn.handle.write_output_report(0, pkt)?;
+            logger.record(PacketDirection::Out, PacketTransport::Output, 0, sent);
+        }
+        return Ok(Some(HfdTxResult {
+            payload: Vec::new(),
+            replies: Vec::new(),
+        }));
+    }
+
+    let mut replies = Vec::with_capacity(packets.len());
+    let mut assembled = if expected_length > 0 {
+        vec![0u8; expected_length]
+    } else {
+        Vec::new()
+    };
+    let mut assembled_off = 0usize;
+
+    for pkt in packets {
+        let expected_cmd = pkt[1];
+        let expected_addr = (pkt[3] as u16) | ((pkt[4] as u16) << 8);
+        let expected_idx = pkt[2];
+
+        let mut matched_reply: Option<Vec<u8>> = None;
+        for _ in 0..max_retries {
+            let rx = logger.subscribe();
+            let sent = conn.handle.write_output_report(0, pkt)?;
+            logger.record(PacketDirection::Out, PacketTransport::Output, 0, sent);
+
+            let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+            while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+                if rem.is_zero() {
+                    break;
+                }
+                let Ok(entry) = rx.recv_timeout(rem) else {
+                    break;
+                };
+                if entry.dir != PacketDirection::In || entry.data.len() < 3 {
+                    continue;
+                }
+                if entry.data[0] != HFD_MAGIC_IN || entry.data[1] != expected_cmd {
+                    continue;
+                }
+                if custom_header_reply {
+                    if entry.data[2] == expected_idx {
+                        matched_reply = Some(entry.data);
+                        break;
+                    }
+                    continue;
+                }
+                if entry.data.len() < 8 {
+                    continue;
+                }
+                if check_addr {
+                    let reply_addr = (entry.data[3] as u16) | ((entry.data[4] as u16) << 8);
+                    if reply_addr != expected_addr {
+                        continue;
+                    }
+                }
+                matched_reply = Some(entry.data);
+                break;
+            }
+            if matched_reply.is_some() {
+                break;
+            }
+        }
+
+        let Some(reply) = matched_reply else {
+            let _ = cmd;
+            return Ok(None);
+        };
+        if !assembled.is_empty() && !custom_header_reply && !raw_reply && reply.len() > 8 {
+            let requested_len = if pkt[2] > 0 {
+                pkt[2] as usize
+            } else {
+                reply.len() - 8
+            };
+            let take = requested_len
+                .min(reply.len() - 8)
+                .min(assembled.len().saturating_sub(assembled_off));
+            if take > 0 {
+                assembled[assembled_off..assembled_off + take]
+                    .copy_from_slice(&reply[8..8 + take]);
+                assembled_off += take;
+            }
+        }
+        replies.push(reply);
+    }
+
+    if !assembled.is_empty() {
+        return Ok(Some(HfdTxResult {
+            payload: assembled,
+            replies,
+        }));
+    }
+    if raw_reply || custom_header_reply {
+        let first = replies.first().cloned().unwrap_or_default();
+        return Ok(Some(HfdTxResult {
+            payload: first,
+            replies,
+        }));
+    }
+    let mut combined = Vec::new();
+    for r in &replies {
+        if r.len() > 8 {
+            combined.extend_from_slice(&r[8..]);
+        }
+    }
+    Ok(Some(HfdTxResult {
+        payload: combined,
+        replies,
+    }))
+}
+
+fn send_hfd_checked(
+    conn: &ActiveConnection,
+    logger: &PacketLogger,
+    cmd: u8,
+    packets: &[Vec<u8>],
+    frame_version: u8,
+) -> Result<HfdTxResult, String> {
+    let timeout = if frame_version == 1 || packets.len() > 8 {
+        2000
+    } else {
+        500
+    };
+    let res = run_hfd_tx(
+        conn, logger, cmd, packets, 0, 3, timeout, true, false, false, false,
+    )?;
+    res.ok_or_else(|| format!("Keyboard did not acknowledge HFD command 0x{cmd:02X}."))
+}
+
+fn hfd_refresh_all_inner(
+    conn: &mut ActiveConnection,
+    logger: &PacketLogger,
+) -> Result<(HeProfile, HfdDeviceInfo, Option<u8>, u8), String> {
+    let ps = conn_pkt_size(conn);
+    let di_res = run_hfd_tx(
+        conn,
+        logger,
+        hfd_cmd::GET_DEVICE_INFO,
+        &build_hfd_get_device_info_packets(ps),
+        48,
+        3,
+        600,
+        true,
+        false,
+        false,
+        false,
+    )?
+    .ok_or_else(|| "Timed out reading AK820 MAX HE device info.".to_string())?;
+    let di = parse_hfd_device_info(&di_res.payload)
+        .ok_or_else(|| "Failed to parse AK820 MAX HE device info.".to_string())?;
+    conn.frame_version = di.frame_version;
+    let fv = di.frame_version;
+    let timeout = if fv == 1 { 2000 } else { 800 };
+
+    let ct = conn
+        .info
+        .connect_type
+        .unwrap_or_else(|| get_connect_type(di.vid, di.pid));
+    let bat = if ct == ConnectType::Dongle24g {
+        Some(di.battery_level)
+    } else {
+        None
+    };
+    let chg = if ct == ConnectType::Dongle24g {
+        di.charge_status
+    } else {
+        0
+    };
+
+    let gm = run_hfd_tx(
+        conn,
+        logger,
+        hfd_cmd::GET_GAME_MODE,
+        &build_hfd_get_game_mode_packets(ps),
+        56,
+        3,
+        timeout,
+        true,
+        false,
+        false,
+        false,
+    )?
+    .and_then(|r| parse_hfd_game_mode(&r.payload))
+    .unwrap_or_else(default_hfd_game_mode);
+
+    let led = run_hfd_tx(
+        conn,
+        logger,
+        hfd_cmd::GET_LED_EFFECT,
+        &build_hfd_get_led_effect_packets(ps),
+        16,
+        3,
+        timeout,
+        true,
+        false,
+        false,
+        false,
+    )?
+    .and_then(|r| parse_hfd_led_effect(&r.payload))
+    .unwrap_or_else(default_hfd_led_effect);
+
+    let custom_leds = run_hfd_tx(
+        conn,
+        logger,
+        hfd_cmd::GET_CUSTOM_LED_DATA,
+        &build_hfd_get_custom_led_packets(ps),
+        512,
+        3,
+        2000,
+        true,
+        false,
+        false,
+        false,
+    )?
+    .map(|r| parse_hfd_custom_led_data(&r.payload))
+    .unwrap_or_else(default_hfd_custom_leds);
+
+    let keymap = run_hfd_tx(
+        conn,
+        logger,
+        hfd_cmd::GET_KEY,
+        &build_hfd_get_keymap_packets(false, ps),
+        512,
+        3,
+        2000,
+        true,
+        false,
+        false,
+        false,
+    )?
+    .map(|r| decode_hfd_keymap(&r.payload))
+    .unwrap_or_default();
+
+    let fn_keymap = run_hfd_tx(
+        conn,
+        logger,
+        hfd_cmd::GET_FN_KEY,
+        &build_hfd_get_keymap_packets(true, ps),
+        512,
+        3,
+        2000,
+        true,
+        false,
+        false,
+        false,
+    )?
+    .map(|r| decode_hfd_keymap(&r.payload))
+    .unwrap_or_default();
+
+    let rt = run_hfd_tx(
+        conn,
+        logger,
+        hfd_cmd::GET_MAGNETIC_AXIS_RT,
+        &build_hfd_get_magnetic_rt_packets(ps),
+        1024,
+        3,
+        2000,
+        true,
+        false,
+        false,
+        false,
+    )?
+    .map(|r| parse_hfd_magnetic_rt(&r.payload, di.rt_precision))
+    .unwrap_or_else(default_hfd_magnetic_rt);
+
+    let dks = run_hfd_tx(
+        conn,
+        logger,
+        hfd_cmd::GET_MAGNETIC_AXIS_DKS_DATA,
+        &build_hfd_get_dks_packets(ps),
+        1024,
+        3,
+        2000,
+        true,
+        false,
+        false,
+        false,
+    )?
+    .map(|r| parse_hfd_dks(&r.payload))
+    .unwrap_or_default();
+
+    let macros = read_hfd_macros_inner(conn, logger, fv).unwrap_or_default();
+
+    let profile = HeProfile {
+        name: format!("Onboard {}", di.current_profile + 1),
+        device_id: Some(format!("{}:{}:AK820MAX", di.vid, di.pid)),
+        device_info: Some(di.clone()),
+        lighting: led,
+        custom_leds,
+        keymap,
+        fn_keymap,
+        magnetic_axis_rt: rt,
+        rt_mode_name: Some("custom".to_string()),
+        dks,
+        macros,
+        game_mode: gm,
+        updated_at: None,
+    };
+
+    Ok((profile, di, bat, chg))
+}
+
+fn read_hfd_macros_inner(
+    conn: &ActiveConnection,
+    logger: &PacketLogger,
+    frame_version: u8,
+) -> Result<Vec<HfdMacro>, String> {
+    let ps = conn_pkt_size(conn);
+    let timeout = if frame_version == 1 { 2000 } else { 600 };
+    let Some(dir_res) = run_hfd_tx(
+        conn,
+        logger,
+        hfd_cmd::GET_MACRO,
+        &build_hfd_get_macro_dir_packets(ps),
+        400,
+        3,
+        timeout,
+        true,
+        false,
+        false,
+        false,
+    )?
+    else {
+        return Ok(Vec::new());
+    };
+
+    let offsets = parse_hfd_macro_directory(&dir_res.payload);
+    let mut macros = Vec::new();
+    let chunk_cap = ps.saturating_sub(8).max(8);
+
+    for (id, &addr) in offsets.iter().enumerate() {
+        if !(400..0x10000).contains(&addr) {
+            continue;
+        }
+        let Some(first_res) = run_hfd_tx(
+            conn,
+            logger,
+            hfd_cmd::GET_MACRO,
+            &build_hfd_get_macro_read_packets(addr as u16, chunk_cap, ps),
+            chunk_cap,
+            3,
+            timeout,
+            true,
+            false,
+            false,
+            false,
+        )?
+        else {
+            break;
+        };
+        if first_res.payload.len() < 2 {
+            continue;
+        }
+        let event_word_count =
+            (first_res.payload[0] as usize) | ((first_res.payload[1] as usize) << 8);
+        if event_word_count == 0 || event_word_count == 0xffff || event_word_count > 8192 {
+            continue;
+        }
+        let action_count = event_word_count / 2;
+        let needed = 4 + action_count * 4;
+        let mut blob = first_res.payload;
+        if needed > blob.len() {
+            let rest_len = needed - blob.len();
+            if let Some(rest_res) = run_hfd_tx(
+                conn,
+                logger,
+                hfd_cmd::GET_MACRO,
+                &build_hfd_get_macro_read_packets((addr as usize + blob.len()) as u16, rest_len, ps),
+                rest_len,
+                3,
+                timeout,
+                true,
+                false,
+                false,
+                false,
+            )? {
+                blob.extend_from_slice(&rest_res.payload);
+            }
+        }
+        let slice_len = needed.min(blob.len());
+        if let Some(parsed) = parse_hfd_macro_blob(id as u8, &blob[..slice_len], None) {
+            macros.push(parsed);
+        }
+    }
+    Ok(macros)
+}

@@ -1,0 +1,1072 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use ak820_audio::ThockPlayer;
+use ak820_hid::{HidCommand, HidEvent, HidGroupChoice, HidService};
+use ak820_proto::hfd_protocol::{
+    create_default_he_profile, default_hfd_device_info, HFD_LED_CUSTOM_MODE,
+    HFD_LED_HEARTBEAT_MODE,
+};
+use ak820_proto::i18n::Lang;
+use ak820_proto::protocol::{
+    default_keymap, KeyboardOptions, DEFAULT_LIGHTING, MODE_CUSTOM, MODE_STATIC,
+};
+use ak820_proto::report::{DiagnosticReport, KeyboardReads};
+use ak820_proto::store::{LastDevice, PortableStore};
+use ak820_proto::types::{
+    ConnectType, DemoModel, DeviceInfo, HeProfile, HfdCalibrationState, HfdCustomLed,
+    HfdDeviceInfo, HfdKeyBinding, HfdKeyPageType, HfdMagneticAxisRT, LightingState, Profile,
+    ProtocolFamilyResolved, Settings, TabId,
+};
+use eframe::egui;
+
+use crate::board_render::{BoardIdDomain, BoardVisualModel, LightingSimParams, SimPattern};
+
+#[derive(Debug, Clone)]
+pub struct ToastItem {
+    pub id: u64,
+    pub title: String,
+    pub detail: Option<String>,
+    pub is_error: bool,
+    pub created_at: Instant,
+    pub expires_at: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureFilter {
+    All,
+    Out,
+    In,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeSubTab {
+    Actuation,
+    Advanced,
+    Calibration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeAdvMode {
+    Dks,
+    Socd,
+    Rs,
+    Mt,
+    Tgl,
+    End,
+    Mpt,
+}
+
+pub struct AppState {
+    pub hid: HidService,
+    pub hid_rx: mpsc::Receiver<HidEvent>,
+    pub scan_choices: Vec<HidGroupChoice>,
+    pub scanning: bool,
+    pub busy: Option<String>,
+
+    pub connected: bool,
+    pub demo_mode: bool,
+    pub device_info: Option<DeviceInfo>,
+    pub family: ProtocolFamilyResolved,
+
+    pub store: PortableStore,
+    pub settings: Settings,
+    pub lang: Lang,
+    pub key_sound: bool,
+    pub reduce_motion: bool,
+    pub hide_to_tray_on_close: bool,
+    pub trouble_open: bool,
+    pub next_toast_id: u64,
+    pub tab_entered_at: Instant,
+    pub thock: ThockPlayer,
+
+    pub tab: TabId,
+    pub toasts: Vec<ToastItem>,
+    pub pressed_hid_usages: HashSet<u8>,
+
+    // EVision / Sonix state
+    pub ev_lighting: LightingState,
+    pub ev_applied_lighting: LightingState,
+    pub ev_per_key_colors: HashMap<u8, [u8; 3]>,
+    pub ev_profiles: Vec<Profile>,
+    pub ev_keymap: Vec<[u8; 3]>,
+    pub ev_saved_keymap: Vec<[u8; 3]>,
+    pub ev_options: KeyboardOptions,
+    pub ev_selected_key: Option<u8>,
+    pub ev_paint_color: [u8; 3],
+    pub ev_macro_text: String,
+    pub ev_macro_delay: u16,
+    pub ev_profile_name: String,
+    pub ev_reads: KeyboardReads,
+    pub last_report: Option<DiagnosticReport>,
+
+    // HFD / AK820 MAX ULTRA HE state
+    pub he_profile: HeProfile,
+    pub hfd_device_info: HfdDeviceInfo,
+    pub he_profiles: Vec<HeProfile>,
+    pub onboard_profile_idx: u8,
+    pub hfd_sleep_label: Option<&'static str>,
+    pub hfd_24g_disconnected: bool,
+    pub hfd_led_dirty_at: Option<Instant>,
+    pub hfd_paint_color: [u8; 3],
+    pub hfd_perkey_selected: Vec<u8>,
+
+    // HE state
+    pub he_selected_keys: Vec<u8>,
+    pub he_calibration: HfdCalibrationState,
+    pub he_subtab: HeSubTab,
+    pub he_adv_mode: HeAdvMode,
+    pub he_dks_slot: u8,
+    pub he_switch_idx: usize,
+    pub he_demo_travel_mm: f64,
+    pub he_cal_poll_at: Option<Instant>,
+    pub hfd_battery_poll_at: Option<Instant>,
+
+    // Keys / Macros sub-state
+    pub keys_layer_fn: bool,
+    pub keys_selected_slot: Option<u8>,
+    pub selected_macro_idx: usize,
+    pub macro_gen_text: String,
+    pub macro_gen_delay: u16,
+    pub macro_new_name: String,
+    pub factory_confirm: Option<u8>,
+    pub new_he_profile_name: String,
+
+    // Capture & Settings buffers
+    pub capture_filter: CaptureFilter,
+    pub capture_query: String,
+    pub capture_selected_id: Option<u64>,
+    pub capture_autoscroll: bool,
+    pub vid_hex_input: String,
+    pub pid_hex_input: String,
+}
+
+impl AppState {
+    pub fn new(ctx: &egui::Context) -> Self {
+        let store = PortableStore::resolve_default();
+        let settings = store.load_settings();
+        let prefs = store.load_prefs();
+        let lang = Lang::from_code(prefs.lang.as_deref().unwrap_or("en"));
+        let ev_profiles = store.load_profiles();
+        let loaded_keymap = store.load_keymap().unwrap_or_else(default_keymap);
+        let he_profiles = store.load_he_profiles();
+        let he_profile = store.initial_he_profile();
+        let hfd_device_info = he_profile
+            .device_info
+            .clone()
+            .unwrap_or_else(default_hfd_device_info);
+
+        let (ev_tx, hid_rx) = mpsc::channel();
+        let wake_ctx = ctx.clone();
+        let hid = HidService::spawn(ev_tx, move || {
+            wake_ctx.request_repaint();
+        });
+
+        let initial_family = match settings.demo_model {
+            DemoModel::Ak820 => ProtocolFamilyResolved::Evision,
+            DemoModel::Ak820maxHe => ProtocolFamilyResolved::Hfd,
+        };
+
+        let vid_hex_input = format!("0x{:04x}", settings.vid);
+        let pid_hex_input = format!("0x{:04x}", settings.pid);
+
+        let mut per_key_map = HashMap::new();
+        for c in &he_profile.custom_leds {
+            per_key_map.insert(c.led_id, [c.red, c.green, c.blue]);
+        }
+
+        let initial_lighting = ev_profiles
+            .first()
+            .map(Profile::lighting)
+            .unwrap_or(DEFAULT_LIGHTING);
+
+        let state = Self {
+            hid,
+            hid_rx,
+            scan_choices: Vec::new(),
+            scanning: false,
+            busy: None,
+
+            connected: false,
+            demo_mode: false,
+            device_info: None,
+            family: initial_family,
+
+            store,
+            settings,
+            lang,
+            key_sound: prefs.key_sound,
+            reduce_motion: false,
+            hide_to_tray_on_close: true,
+            trouble_open: false,
+            next_toast_id: 1,
+            tab_entered_at: Instant::now(),
+            thock: ThockPlayer::new(),
+
+            tab: TabId::Lighting,
+            toasts: Vec::new(),
+            pressed_hid_usages: HashSet::new(),
+
+            ev_lighting: initial_lighting,
+            ev_applied_lighting: initial_lighting,
+            ev_per_key_colors: HashMap::new(),
+            ev_profiles,
+            ev_keymap: loaded_keymap.clone(),
+            ev_saved_keymap: loaded_keymap,
+            ev_options: KeyboardOptions {
+                wasd_swap: false,
+                win_lock: false,
+                polling_rate: 3, // 1000Hz
+            },
+            ev_selected_key: Some(0),
+            ev_paint_color: [0xE3, 0xB4, 0x19],
+            ev_macro_text: String::new(),
+            ev_macro_delay: 20,
+            ev_profile_name: String::new(),
+            ev_reads: KeyboardReads::default(),
+            last_report: None,
+
+            he_profile,
+            hfd_device_info,
+            he_profiles,
+            onboard_profile_idx: 0,
+            hfd_sleep_label: None,
+            hfd_24g_disconnected: false,
+            hfd_led_dirty_at: None,
+            hfd_paint_color: [0x9D, 0x3D, 0xFF],
+            hfd_perkey_selected: Vec::new(),
+
+            he_selected_keys: vec![29], // W default selected
+            he_calibration: HfdCalibrationState::default(),
+            he_subtab: HeSubTab::Actuation,
+            he_adv_mode: HeAdvMode::Dks,
+            he_dks_slot: 0,
+            he_switch_idx: 0,
+            he_demo_travel_mm: 0.0,
+            he_cal_poll_at: None,
+            hfd_battery_poll_at: None,
+
+            keys_layer_fn: false,
+            keys_selected_slot: Some(29), // W
+            selected_macro_idx: 0,
+            macro_gen_text: String::new(),
+            macro_gen_delay: 20,
+            macro_new_name: String::new(),
+            factory_confirm: None,
+            new_he_profile_name: String::new(),
+
+            capture_filter: CaptureFilter::All,
+            capture_query: String::new(),
+            capture_selected_id: None,
+            capture_autoscroll: true,
+            vid_hex_input,
+            pid_hex_input,
+        };
+
+        // Initial non-intrusive HID scan on startup
+        state.scan_devices();
+        state
+    }
+
+    pub fn is_active_workspace(&self) -> bool {
+        self.connected || self.demo_mode
+    }
+
+    pub fn visual_model(&self) -> BoardVisualModel {
+        if self.connected {
+            if self.family == ProtocolFamilyResolved::Hfd {
+                BoardVisualModel::Ak820MaxUltraHe
+            } else {
+                BoardVisualModel::Ak820Classic
+            }
+        } else {
+            match self.settings.demo_model {
+                DemoModel::Ak820maxHe => BoardVisualModel::Ak820MaxUltraHe,
+                DemoModel::Ak820 => BoardVisualModel::Ak820Classic,
+            }
+        }
+    }
+
+    pub fn id_domain(&self) -> BoardIdDomain {
+        if self.family == ProtocolFamilyResolved::Hfd {
+            BoardIdDomain::HfdSlot
+        } else {
+            BoardIdDomain::EvisionLegacy
+        }
+    }
+
+    pub fn is_hfd(&self) -> bool {
+        self.family == ProtocolFamilyResolved::Hfd
+    }
+
+    pub fn is_24g(&self) -> bool {
+        self.device_info
+            .as_ref()
+            .and_then(|d| d.connect_type)
+            == Some(ConnectType::Dongle24g)
+    }
+
+    pub fn notify(&mut self, msg: impl Into<String>, is_error: bool) {
+        let full: String = msg.into();
+        let mut lines = full.splitn(2, '\n');
+        let title = lines.next().unwrap_or("").to_owned();
+        let detail = lines.next().map(|s| s.to_owned()).filter(|s| !s.is_empty());
+        let now = Instant::now();
+        let duration = if is_error {
+            Duration::from_secs(7)
+        } else {
+            Duration::from_secs(5)
+        };
+        let id = self.next_toast_id;
+        self.next_toast_id += 1;
+        self.toasts.push(ToastItem {
+            id,
+            title,
+            detail,
+            is_error,
+            created_at: now,
+            expires_at: now + duration,
+        });
+        if self.toasts.len() > 3 {
+            self.toasts.remove(0);
+        }
+    }
+
+    pub fn set_tab(&mut self, next: TabId) {
+        if self.tab != next {
+            self.tab = next;
+            self.tab_entered_at = Instant::now();
+        }
+    }
+
+    pub fn save_prefs(&self) {
+        let mut p = self.store.load_prefs();
+        p.lang = Some(self.lang.code().to_owned());
+        p.key_sound = self.key_sound;
+        if let Some(d) = &self.device_info {
+            p.last_device = Some(LastDevice {
+                vid: d.vendor_id,
+                pid: d.product_id,
+            });
+        }
+        self.store.save_prefs(&p);
+    }
+
+    pub fn save_current_he_profile(&mut self) {
+        self.he_profile.device_info = Some(self.hfd_device_info.clone());
+        let saved = self.store.add_he_profile(self.he_profile.clone());
+        self.he_profiles = saved;
+    }
+
+    pub fn scan_devices(&self) {
+        self.hid.send(HidCommand::Scan {
+            custom_vid: self.settings.vid,
+            show_all: self.settings.show_all_devices,
+        });
+    }
+
+    pub fn auto_connect(&mut self) {
+        self.busy = Some("connect".to_owned());
+        self.hid.send(HidCommand::AutoConnect {
+            preferred_vid: self.settings.vid,
+            preferred_pid: self.settings.pid,
+            show_all: self.settings.show_all_devices,
+            protocol_setting: self.settings.protocol_family,
+        });
+    }
+
+    pub fn connect_path(&mut self, path: String) {
+        self.busy = Some("connect".to_owned());
+        self.hid.send(HidCommand::ConnectPath {
+            path,
+            protocol_setting: self.settings.protocol_family,
+        });
+    }
+
+    pub fn disconnect(&mut self) {
+        if self.he_calibration.active && self.connected && self.is_hfd() {
+            self.hid.send(HidCommand::HfdStopCalibration {
+                frame_version: self.hfd_device_info.frame_version,
+            });
+        }
+        if self.he_calibration.simulating && self.connected && self.is_hfd() {
+            self.hid.send(HidCommand::HfdStopSimulation {
+                frame_version: self.hfd_device_info.frame_version,
+            });
+        }
+        self.connected = false;
+        self.demo_mode = false;
+        self.device_info = None;
+        self.he_calibration.active = false;
+        self.he_calibration.simulating = false;
+        self.hid.send(HidCommand::Disconnect);
+    }
+
+    pub fn enter_demo(&mut self, model: DemoModel) {
+        self.disconnect();
+        self.demo_mode = true;
+        self.settings.demo_model = model;
+        let _ = self.store.save_settings(&self.settings);
+        match model {
+            DemoModel::Ak820maxHe => {
+                self.family = ProtocolFamilyResolved::Hfd;
+                if self.he_profile.keymap.is_empty() {
+                    self.he_profile = create_default_he_profile("Default");
+                }
+                self.hfd_device_info = self
+                    .he_profile
+                    .device_info
+                    .clone()
+                    .unwrap_or_else(default_hfd_device_info);
+            }
+            DemoModel::Ak820 => {
+                self.family = ProtocolFamilyResolved::Evision;
+                if self.tab == TabId::He {
+                    self.tab = TabId::Lighting;
+                }
+            }
+        }
+    }
+
+    pub fn switch_demo_model(&mut self, model: DemoModel) {
+        self.settings.demo_model = model;
+        let _ = self.store.save_settings(&self.settings);
+        if self.demo_mode {
+            match model {
+                DemoModel::Ak820maxHe => {
+                    self.family = ProtocolFamilyResolved::Hfd;
+                }
+                DemoModel::Ak820 => {
+                    self.family = ProtocolFamilyResolved::Evision;
+                    if self.tab == TabId::He {
+                        self.tab = TabId::Lighting;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn mark_hfd_led_dirty(&mut self) {
+        if self.connected && self.is_hfd() {
+            self.hfd_led_dirty_at = Some(Instant::now() + Duration::from_millis(280));
+        }
+        self.save_current_he_profile();
+    }
+
+    pub fn apply_hfd_led_now(&mut self) {
+        self.hfd_led_dirty_at = None;
+        if self.connected && self.is_hfd() {
+            self.hid
+                .send(HidCommand::HfdApplyLedEffect(self.he_profile.lighting.clone()));
+        }
+        self.save_current_he_profile();
+    }
+
+    pub fn build_lighting_sim(&self) -> LightingSimParams {
+        if self.is_hfd() {
+            let l = &self.he_profile.lighting;
+            let pattern = if l.brightness == 0 {
+                SimPattern::Off
+            } else {
+                match l.mode {
+                    0 => SimPattern::Off,
+                    1 | HFD_LED_CUSTOM_MODE => SimPattern::Static,
+                    2 => SimPattern::SingleKeyLight,
+                    3 => SimPattern::SingleKeyExtinguish,
+                    4 => SimPattern::Stars,
+                    5 => SimPattern::Snowfall,
+                    6 => SimPattern::Blooming,
+                    7 => SimPattern::Breath,
+                    8 => SimPattern::SpectrumCycle,
+                    9 => SimPattern::ColorfulFountain,
+                    10 => SimPattern::CurtainSplit,
+                    11 => SimPattern::Wave,
+                    12 => SimPattern::WindingPath,
+                    13 => SimPattern::TriggerFlash,
+                    14 => SimPattern::TwoBirds,
+                    15 => SimPattern::Ripples,
+                    16 => SimPattern::FlowingStream,
+                    17 => SimPattern::LayeredPeaks,
+                    18 => SimPattern::SlantingRain,
+                    19 => SimPattern::Shuttle,
+                    HFD_LED_HEARTBEAT_MODE => SimPattern::Heartbeat,
+                    _ => SimPattern::Wave,
+                }
+            };
+            LightingSimParams {
+                pattern,
+                primary: [l.red, l.green, l.blue],
+                secondary: [l.secondary_red, l.secondary_green, l.secondary_blue],
+                rainbow: l.color_mode != 0 || l.mode == 8,
+                brightness_01: (l.brightness as f32 / 5.0).clamp(0.0, 1.0),
+                speed_hz: 0.28 + l.speed as f32 * 0.24,
+                direction: l.direction,
+                sub_mode: l.driver_setting,
+                light_zone: self.he_profile.game_mode.light_position_control,
+            }
+        } else {
+            let l = &self.ev_lighting;
+            let pattern = if l.brightness == 0 {
+                SimPattern::Off
+            } else {
+                match l.mode {
+                    MODE_STATIC | MODE_CUSTOM => SimPattern::Static,
+                    1 => SimPattern::CurtainSplit,
+                    2 => SimPattern::FlowingStream,
+                    3 => SimPattern::WindingPath,
+                    4 => SimPattern::SpectrumCycle,
+                    5 => SimPattern::Breath,
+                    7 => SimPattern::SingleKeyLight,
+                    8 => SimPattern::Ripples,
+                    9 => SimPattern::TwoBirds,
+                    10 => SimPattern::Stars,
+                    11 => SimPattern::ColorfulFountain,
+                    12 => SimPattern::LayeredPeaks,
+                    13 => SimPattern::Wave,
+                    14 => SimPattern::Blooming,
+                    15 => SimPattern::SlantingRain,
+                    16 => SimPattern::Shuttle,
+                    17 => SimPattern::Snowfall,
+                    18 => SimPattern::TriggerFlash,
+                    _ => SimPattern::Wave,
+                }
+            };
+            LightingSimParams {
+                pattern,
+                primary: [l.r, l.g, l.b],
+                secondary: [0xE3, 0xB4, 0x19],
+                rainbow: l.rainbow || l.mode == 4,
+                brightness_01: (l.brightness as f32 / 4.0).clamp(0.0, 1.0),
+                speed_hz: 0.25 + (5u8.saturating_sub(l.speed)) as f32 * 0.24,
+                direction: l.direction,
+                sub_mode: 0,
+                light_zone: None,
+            }
+        }
+    }
+
+    pub fn hfd_per_key_map(&self) -> Option<HashMap<u8, [u8; 3]>> {
+        if !self.is_hfd() || self.he_profile.lighting.mode != HFD_LED_CUSTOM_MODE {
+            return None;
+        }
+        let mut map = HashMap::new();
+        for c in &self.he_profile.custom_leds {
+            map.insert(c.led_id, [c.red, c.green, c.blue]);
+        }
+        Some(map)
+    }
+
+    pub fn ev_per_key_map(&self) -> Option<HashMap<u8, [u8; 3]>> {
+        if self.is_hfd() || self.ev_lighting.mode != MODE_CUSTOM {
+            return None;
+        }
+        Some(self.ev_per_key_colors.clone())
+    }
+
+    pub fn set_hfd_custom_led(&mut self, slot: u8, rgb: [u8; 3]) {
+        if let Some(existing) = self
+            .he_profile
+            .custom_leds
+            .iter_mut()
+            .find(|c| c.led_id == slot)
+        {
+            existing.red = rgb[0];
+            existing.green = rgb[1];
+            existing.blue = rgb[2];
+        } else {
+            self.he_profile.custom_leds.push(HfdCustomLed {
+                led_id: slot,
+                red: rgb[0],
+                green: rgb[1],
+                blue: rgb[2],
+            });
+        }
+    }
+
+    pub fn hfd_rt_for(&self, slot: u8) -> HfdMagneticAxisRT {
+        self.he_profile
+            .magnetic_axis_rt
+            .get(slot as usize)
+            .copied()
+            .unwrap_or(HfdMagneticAxisRT {
+                axis_type: 0,
+                is_whole_fast: false,
+                is_rampage_mode: false,
+                trigger_key_stroke: 2.0,
+                press_rt: 0.3,
+                release_rt: 0.3,
+            })
+    }
+
+    pub fn hfd_rt_mut(&mut self, slot: u8) -> &mut HfdMagneticAxisRT {
+        if self.he_profile.magnetic_axis_rt.len() <= slot as usize {
+            self.he_profile.magnetic_axis_rt.resize(
+                128,
+                HfdMagneticAxisRT {
+                    axis_type: 0,
+                    is_whole_fast: false,
+                    is_rampage_mode: false,
+                    trigger_key_stroke: 2.0,
+                    press_rt: 0.3,
+                    release_rt: 0.3,
+                },
+            );
+        }
+        &mut self.he_profile.magnetic_axis_rt[slot as usize]
+    }
+
+    pub fn hfd_binding(&self, slot: u8, fn_layer: bool) -> HfdKeyBinding {
+        let map = if fn_layer {
+            &self.he_profile.fn_keymap
+        } else {
+            &self.he_profile.keymap
+        };
+        map.get(&slot).cloned().unwrap_or_default()
+    }
+
+    pub fn set_hfd_binding(&mut self, slot: u8, fn_layer: bool, binding: HfdKeyBinding) {
+        let map = if fn_layer {
+            &mut self.he_profile.fn_keymap
+        } else {
+            &mut self.he_profile.keymap
+        };
+        if binding.page == HfdKeyPageType::Default {
+            map.remove(&slot);
+        } else {
+            map.insert(slot, binding);
+        }
+    }
+
+    pub fn poll_background_events(&mut self, ctx: &egui::Context) {
+        // Expire old toasts
+        let now = Instant::now();
+        self.toasts.retain(|t| t.expires_at > now);
+
+        // Keyboard input highlights + thock audio when window is focused
+        if ctx.input(|i| i.focused) {
+            let currently_pressed = crate::panels::hid_keys::collect_pressed_hid_usages(ctx);
+            if self.key_sound {
+                for &code in &currently_pressed {
+                    if !self.pressed_hid_usages.contains(&code) {
+                        self.thock.play_thock();
+                    }
+                }
+            }
+            self.pressed_hid_usages = currently_pressed;
+        } else {
+            self.pressed_hid_usages.clear();
+        }
+
+        // HFD lighting 280ms auto-apply debounce
+        if let Some(deadline) = self.hfd_led_dirty_at {
+            if now >= deadline {
+                self.hfd_led_dirty_at = None;
+                if self.connected && self.is_hfd() {
+                    self.hid
+                        .send(HidCommand::HfdApplyLedEffect(self.he_profile.lighting.clone()));
+                }
+            } else {
+                ctx.request_repaint_after(deadline - now);
+            }
+        }
+
+        // Calibration V2 periodic polling (150ms while calibration/test active)
+        if self.connected
+            && self.is_hfd()
+            && self.he_calibration.active
+            && self.he_calibration.version >= 2
+        {
+            let should_poll = self
+                .he_cal_poll_at
+                .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(150));
+            if should_poll {
+                self.he_cal_poll_at = Some(now);
+                let slots = ak820_proto::ak820max_layout::all_he_slots();
+                self.hid.send(HidCommand::HfdPollCalibrationV2 {
+                    slots,
+                    rt_precision: self.hfd_device_info.rt_precision,
+                });
+            }
+            ctx.request_repaint_after(Duration::from_millis(150));
+        }
+
+        // Periodic 2.4G battery poll every 45s when wireless
+        if self.connected && self.is_hfd() && self.is_24g() {
+            let due = self
+                .hfd_battery_poll_at
+                .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(45));
+            if due {
+                self.hfd_battery_poll_at = Some(now);
+                self.hid.send(HidCommand::HfdPollLiveBattery {
+                    key_ids: Vec::new(),
+                    lighting_version: self.hfd_device_info.lighting_version,
+                    frame_version: self.hfd_device_info.frame_version,
+                });
+            }
+        }
+
+        // Drain HID events
+        while let Ok(ev) = self.hid_rx.try_recv() {
+            self.handle_hid_event(ev);
+        }
+    }
+
+    fn handle_hid_event(&mut self, ev: HidEvent) {
+        match ev {
+            HidEvent::Scanned(choices) => {
+                self.scan_choices = choices;
+                self.scanning = false;
+            }
+            HidEvent::Connected { info, family } => {
+                self.busy = None;
+                self.connected = true;
+                self.demo_mode = false;
+                self.family = family;
+                self.device_info = Some(info.clone());
+                self.hfd_24g_disconnected = false;
+                self.hfd_sleep_label = None;
+                self.save_prefs();
+
+                if family == ProtocolFamilyResolved::Hfd {
+                    self.notify(
+                        if self.lang == Lang::Ru {
+                            format!("Подключено: {}", info.product_name)
+                        } else {
+                            format!("Connected: {}", info.product_name)
+                        },
+                        false,
+                    );
+                    self.hid.send(HidCommand::HfdRefreshAll);
+                } else {
+                    if self.tab == TabId::He {
+                        self.tab = TabId::Lighting;
+                    }
+                    self.notify(
+                        if self.lang == Lang::Ru {
+                            format!("Подключено: {}", info.product_name)
+                        } else {
+                            format!("Connected: {}", info.product_name)
+                        },
+                        false,
+                    );
+                    self.hid.send(HidCommand::ReadEvisionOptions {
+                        family,
+                        report_id_mode: self.settings.report_id_mode,
+                    });
+                    self.hid.send(HidCommand::ReadEvisionKeymap {
+                        family,
+                        report_id_mode: self.settings.report_id_mode,
+                    });
+                }
+            }
+            HidEvent::Disconnected { unplugged, reason } => {
+                self.busy = None;
+                self.connected = false;
+                self.device_info = None;
+                self.he_calibration.active = false;
+                self.he_calibration.simulating = false;
+                if unplugged {
+                    let msg = reason.unwrap_or_else(|| {
+                        if self.lang == Lang::Ru {
+                            "Клавиатура отключена".to_owned()
+                        } else {
+                            "Keyboard disconnected".to_owned()
+                        }
+                    });
+                    self.notify(msg, true);
+                }
+                self.scan_devices();
+            }
+            HidEvent::EvisionLightingApplied => {
+                self.busy = None;
+                self.ev_applied_lighting = self.ev_lighting;
+                self.notify(
+                    if self.lang == Lang::Ru {
+                        "Подсветка применена"
+                    } else {
+                        "Lighting applied"
+                    },
+                    false,
+                );
+            }
+            HidEvent::EvisionPerKeyApplied => {
+                self.busy = None;
+                self.ev_lighting.mode = MODE_CUSTOM;
+                self.ev_applied_lighting = self.ev_lighting;
+                self.notify(
+                    if self.lang == Lang::Ru {
+                        "Цвет клавиш обновлён"
+                    } else {
+                        "Per-key colours applied"
+                    },
+                    false,
+                );
+            }
+            HidEvent::EvisionOptionsRead(opts) => {
+                if let Some(o) = opts {
+                    self.ev_options = o;
+                }
+            }
+            HidEvent::EvisionOptionsSaved(opts) => {
+                self.busy = None;
+                self.ev_options = opts;
+                self.notify(
+                    if self.lang == Lang::Ru {
+                        "Параметры применены"
+                    } else {
+                        "Options applied"
+                    },
+                    false,
+                );
+            }
+            HidEvent::EvisionKeymapRead(km) => {
+                self.busy = None;
+                if let Some(map) = km {
+                    self.ev_keymap = map.clone();
+                    self.ev_saved_keymap = map;
+                    let _ = self.store.save_keymap(&self.ev_keymap);
+                }
+            }
+            HidEvent::EvisionKeymapSaved(what) => {
+                self.busy = None;
+                if what.contains("keymap") || what == "reset" {
+                    self.ev_saved_keymap = self.ev_keymap.clone();
+                    let _ = self.store.save_keymap(&self.ev_keymap);
+                }
+                self.notify(
+                    if self.lang == Lang::Ru {
+                        format!("Готово: {what}")
+                    } else {
+                        format!("Saved: {what}")
+                    },
+                    false,
+                );
+            }
+            HidEvent::DiagnosticsReady(reads) => {
+                self.busy = None;
+                self.ev_reads = reads;
+            }
+            HidEvent::HfdStateLoaded(profile, dev_info, _batt, prof_idx) => {
+                self.busy = None;
+                self.he_profile = *profile;
+                self.hfd_device_info = dev_info;
+                self.onboard_profile_idx = prof_idx;
+                self.hfd_led_dirty_at = None;
+                self.save_current_he_profile();
+                self.notify(
+                    if self.lang == Lang::Ru {
+                        "Состояние клавиатуры синхронизировано"
+                    } else {
+                        "Keyboard state synced"
+                    },
+                    false,
+                );
+            }
+            HidEvent::HfdLedApplied(led) => {
+                self.busy = None;
+                if self.hfd_led_dirty_at.is_none() {
+                    self.he_profile.lighting = led;
+                    self.save_current_he_profile();
+                }
+            }
+            HidEvent::HfdCustomLedsApplied(leds) => {
+                self.busy = None;
+                self.he_profile.custom_leds = leds;
+                self.save_current_he_profile();
+                self.notify(
+                    if self.lang == Lang::Ru {
+                        "Поклавишная RGB применена"
+                    } else {
+                        "Per-key RGB applied"
+                    },
+                    false,
+                );
+            }
+            HidEvent::HfdGameModeApplied(gm) => {
+                self.busy = None;
+                self.he_profile.game_mode = gm;
+                self.save_current_he_profile();
+                self.notify(
+                    if self.lang == Lang::Ru {
+                        "Игровые настройки сохранены"
+                    } else {
+                        "Hardware options saved"
+                    },
+                    false,
+                );
+            }
+            HidEvent::HfdKeymapApplied(km) => {
+                self.busy = None;
+                self.he_profile.keymap = km;
+                self.save_current_he_profile();
+                self.notify(
+                    if self.lang == Lang::Ru {
+                        "Раскладка сохранена"
+                    } else {
+                        "Keymap saved"
+                    },
+                    false,
+                );
+            }
+            HidEvent::HfdFnKeymapApplied(fn_km) => {
+                self.busy = None;
+                self.he_profile.fn_keymap = fn_km;
+                self.save_current_he_profile();
+                self.notify(
+                    if self.lang == Lang::Ru {
+                        "Fn-слой сохранён"
+                    } else {
+                        "Fn layer saved"
+                    },
+                    false,
+                );
+            }
+            HidEvent::HfdMagneticRtApplied(rt) => {
+                self.busy = None;
+                self.he_profile.magnetic_axis_rt = rt;
+                self.save_current_he_profile();
+                self.notify(
+                    if self.lang == Lang::Ru {
+                        "Параметры триггера/RT применены"
+                    } else {
+                        "Magnetic triggers applied"
+                    },
+                    false,
+                );
+            }
+            HidEvent::HfdDksApplied(dks) => {
+                self.busy = None;
+                self.he_profile.dks = dks;
+                self.save_current_he_profile();
+                self.notify(
+                    if self.lang == Lang::Ru {
+                        "DKS привязки применены"
+                    } else {
+                        "DKS bindings applied"
+                    },
+                    false,
+                );
+            }
+            HidEvent::HfdMacrosApplied(macros) => {
+                self.busy = None;
+                self.he_profile.macros = macros;
+                self.save_current_he_profile();
+                self.notify(
+                    if self.lang == Lang::Ru {
+                        "Макросы записаны"
+                    } else {
+                        "Macros uploaded"
+                    },
+                    false,
+                );
+            }
+            HidEvent::HfdProfileSwitched(idx) => {
+                self.busy = None;
+                self.onboard_profile_idx = idx;
+                self.notify(
+                    if self.lang == Lang::Ru {
+                        format!("Активен слот памяти #{}", idx + 1)
+                    } else {
+                        format!("Onboard slot #{} active", idx + 1)
+                    },
+                    false,
+                );
+                self.hid.send(HidCommand::HfdRefreshAll);
+            }
+            HidEvent::HfdFactoryResetDone(_subcmd) => {
+                self.busy = None;
+                self.notify(
+                    if self.lang == Lang::Ru {
+                        "Сброс выполнен"
+                    } else {
+                        "Factory reset completed"
+                    },
+                    false,
+                );
+                self.hid.send(HidCommand::HfdRefreshAll);
+            }
+            HidEvent::HfdCalibrationStarted(ver) => {
+                self.he_calibration.active = true;
+                self.he_calibration.version = ver;
+                self.he_calibration.keys.clear();
+                self.he_cal_poll_at = Some(Instant::now());
+            }
+            HidEvent::HfdCalibrationStopped => {
+                self.he_calibration.active = false;
+            }
+            HidEvent::HfdCalibrationV2Samples(samples) => {
+                for s in samples {
+                    self.he_calibration.keys.insert(s.slot, s);
+                }
+            }
+            HidEvent::HfdSimulationStarted => {
+                self.he_calibration.simulating = true;
+            }
+            HidEvent::HfdSimulationStopped => {
+                self.he_calibration.simulating = false;
+            }
+            HidEvent::HfdBatteryUpdated(pct) => {
+                self.hfd_device_info.battery_level = pct;
+            }
+            HidEvent::HfdAsync(async_ev) => match async_ev {
+                ak820_proto::hfd_protocol::HfdAsyncEvent::Disconnect24g => {
+                    self.hfd_24g_disconnected = true;
+                }
+                ak820_proto::hfd_protocol::HfdAsyncEvent::Sleep24g => {
+                    self.hfd_sleep_label = Some("sleeping");
+                }
+                ak820_proto::hfd_protocol::HfdAsyncEvent::Wake24g => {
+                    self.hfd_sleep_label = Some("awake");
+                    self.hfd_24g_disconnected = false;
+                }
+                ak820_proto::hfd_protocol::HfdAsyncEvent::FactoryReset => {
+                    self.hid.send(HidCommand::HfdRefreshAll);
+                }
+                ak820_proto::hfd_protocol::HfdAsyncEvent::DeviceNotify { notify_type, value } => {
+                    match notify_type {
+                        1 => {
+                            self.hfd_device_info.battery_level = value.min(100);
+                        }
+                        2 => {
+                            self.hfd_device_info.charge_status = value;
+                        }
+                        3 => {
+                            self.onboard_profile_idx = value;
+                        }
+                        4 => {
+                            self.hfd_device_info.work_mode = value;
+                        }
+                        _ => {}
+                    }
+                    self.hfd_24g_disconnected = false;
+                }
+                ak820_proto::hfd_protocol::HfdAsyncEvent::TravelReport(sample) => {
+                    self.he_calibration.keys.insert(sample.slot, sample);
+                }
+            },
+            HidEvent::Error { context, message } => {
+                self.busy = None;
+                self.notify(format!("{context}: {message}"), true);
+            }
+        }
+    }
+
+    pub fn format_packets_count(&self) -> usize {
+        self.hid.logger.snapshot().len()
+    }
+}
+
+pub fn make_evision_profile(name: String, l: LightingState) -> Profile {
+    Profile {
+        name,
+        mode: l.mode,
+        r: l.r,
+        g: l.g,
+        b: l.b,
+        brightness: l.brightness,
+        speed: l.speed,
+        direction: l.direction,
+        rainbow: l.rainbow,
+    }
+}

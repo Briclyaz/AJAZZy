@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ak820-proto",
+    "crates/ak820-hid",
+    "crates/ak820-audio",
+    "crates/ak820-app",
+]
+
+[workspace.package]
+version = "0.3.0-beta"
+edition = "2021"
+license = "AGPL-3.0-only"
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+[patch.crates-io]
+windows-link = { path = "vendor/windows-link" }

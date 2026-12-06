@@ -24,5 +24,10 @@
 /vite.config.js
 /vite.config.d.ts
 
+# Rust native build & portable runtime data
+native/target/
+**/target/
+ak820-data/
+
 # Capture-panel exports (local test data)
 /ak820-capture-*.json
