@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "ak820-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ak820-audio",
  "ak820-hid",
@@ -55,14 +55,14 @@ dependencies = [
 
 [[package]]
 name = "ak820-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "ak820-hid"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ak820-proto",
  "windows",
@@ -70,7 +70,7 @@ dependencies = [
 
 [[package]]
 name = "ak820-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",

@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.2 RELEASE] - 2026-12-06
+
+### Added
+
+- **Dynamic HE Live Key Travel Monitoring:** Automatically activates live Hall-effect travel monitoring (`0x66` / `0xFB`) on the Magnetic (HE) tab, dynamically focuses whichever key is pressed while preserving multi-key selections (`WASD` / `All`), adds a `Live Monitor` toggle, live millimeter & percentage readout (`mm (%)`), actuation state highlight, and digital HID fallback indicator when analog `0xFB` telemetry is unavailable (e.g. over 2.4 GHz).
+- **Packet Capture UI Overhaul:** Rebuilt the Packet Capture panel with a full-height split layout (`43% / 57%`), decoded `HFD` and `EVision` command names, two-line virtualized packet rows, an `Auto-scroll` toggle, filtered packet counter badge, and a color-coded selectable monospace Hex/ASCII inspector.
+
+### Fixed
+
+- **Official AJAZZ JSON Profile Import & Application:** Prevented `HfdLoadFullProfile` from aborting remaining sections on a single command timeout (prioritizing `SET_LED_EFFECT`, `SET_KEY`, `SET_MAGNETIC_AXIS_RT`, `SET_GAME_MODE`, skipping redundant `SET_CUSTOM_LED_DATA`, raising ACK timeout to `1000 ms`, and consolidating to a single `HfdFullProfileApplied` event); fixed Rapid Trigger UI detection for profiles with `pressRT > 0` / `releaseRT > 0` and `isWholeFast: false` (e.g. `keyboard_game.json`); fixed AK820 MAX HE slot indices (`W = 34`, `WASD = [34, 49, 50, 51]` instead of legacy slot `29`); prevented per-frame overwriting of multi-selected keys when sliders are untouched.
+- **Calibration & Live Travel Test Conflicts:** Automatically stops active simulation (`0x67`) before starting calibration (`0x64`) and stops calibration (`0x65`) before starting simulation, disables simulation auto-start on the Calibration subtab, resets stale simulation/travel state on device reconnect, and displays clearer 2.4 GHz vs USB-C telemetry guidance.
+- **Sidebar, Tray & Packet Tab Visibility:** Removed sidebar footer version/disclaimer labels, removed the redundant `Minimize to Tray` item from the tray context menu, and hid the `Packet Capture` sidebar tab whenever `Enable Packet Capture` is disabled in Settings.
+
 ## [v0.1 RELEASE] - 2026-12-06
 
 ### Added

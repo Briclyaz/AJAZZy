@@ -8,7 +8,7 @@ mod panels;
 mod theme;
 mod updater;
 
-pub const APP_VERSION: &str = "v0.1 RELEASE";
+pub const APP_VERSION: &str = "v0.2 RELEASE";
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{mpsc, Arc};
@@ -50,7 +50,6 @@ use theme::{
 #[derive(Debug, Clone, Copy)]
 enum TrayAction {
     Show,
-    Hide,
     Quit,
 }
 
@@ -257,15 +256,12 @@ fn setup_tray(
 
     let menu = Menu::new();
     let id_show = MenuId::new("ak820_show");
-    let id_hide = MenuId::new("ak820_hide");
     let id_quit = MenuId::new("ak820_quit");
 
     let item_show = MenuItem::with_id(id_show.clone(), "Open AJAZZy", true, None);
-    let item_hide = MenuItem::with_id(id_hide.clone(), "Minimize to Tray", true, None);
     let item_quit = MenuItem::with_id(id_quit.clone(), "Quit", true, None);
 
     let _ = menu.append(&item_show);
-    let _ = menu.append(&item_hide);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&item_quit);
 
@@ -298,9 +294,6 @@ fn setup_tray(
         if ev.id == id_show {
             let _ = tx_menu.send(TrayAction::Show);
             win32_show_and_focus(&hwnd_menu, &ctx_menu);
-        } else if ev.id == id_hide {
-            let _ = tx_menu.send(TrayAction::Hide);
-            win32_hide_to_tray(&hwnd_menu, &ctx_menu);
         } else if ev.id == id_quit {
             fq.store(true, Ordering::SeqCst);
             let _ = tx_menu.send(TrayAction::Quit);
@@ -388,9 +381,6 @@ impl eframe::App for AjazzyApp {
             match act {
                 TrayAction::Show => {
                     win32_show_and_focus(&self.hwnd, ctx);
-                }
-                TrayAction::Hide => {
-                    win32_hide_to_tray(&self.hwnd, ctx);
                 }
                 TrayAction::Quit => {
                     self.force_quit.store(true, Ordering::SeqCst);
@@ -601,7 +591,7 @@ fn show_sidebar(
                 ]
             };
 
-            let nav_max_h = (ui.available_height() - 140.0).max(80.0);
+            let nav_max_h = (ui.available_height() - 72.0).max(80.0);
             egui::ScrollArea::vertical()
                 .id_salt("sidebar_nav_scroll")
                 .max_height(nav_max_h)
@@ -617,15 +607,15 @@ fn show_sidebar(
                     ui.painter().line_segment([sep_r.left_center(), sep_r.right_center()], Stroke::new(1.0_f32, LINE));
                     ui.add_space(8.0);
 
-                    let cap_count = app.format_packets_count();
-                    let cap_lbl = if cap_count > 0 {
-                        format!("{} ({cap_count})", if ru { "Пакеты" } else { "Packet Capture" })
-                    } else if ru {
-                        "Захват пакетов".to_owned()
-                    } else {
-                        "Packet Capture".to_owned()
-                    };
-                    if app.settings.enable_capture || cap_count > 0 {
+                    if app.settings.enable_capture {
+                        let cap_count = app.format_packets_count();
+                        let cap_lbl = if cap_count > 0 {
+                            format!("{} ({cap_count})", if ru { "Пакеты" } else { "Packet Capture" })
+                        } else if ru {
+                            "Захват пакетов".to_owned()
+                        } else {
+                            "Packet Capture".to_owned()
+                        };
                         sidebar_nav_button(ui, app, TabId::Capture, Icon::Activity, &cap_lbl, active_workspace);
                     }
                     sidebar_nav_button(
@@ -638,30 +628,8 @@ fn show_sidebar(
                     );
                 });
 
-            // 4. .sidebar__foot + tray/demo controls
+            // 4. .sidebar__foot tray/demo controls
             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(if ru {
-                            "Неофициальный драйвер • AGPL-3.0"
-                        } else {
-                            "Not affiliated with AJAZZ • AGPL-3.0"
-                        })
-                        .size(12.0)
-                        .color(INK_3),
-                    )
-                    .wrap(),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    ui_icon(ui, Icon::Github, 14.0, INK_2);
-                    ui.label(text_semibold(format!("{APP_VERSION} • Native Rust"), 12.0).color(INK_2));
-                });
-                ui.add_space(4.0);
-                let foot_sep = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover()).0;
-                ui.painter().line_segment([foot_sep.left_center(), foot_sep.right_center()], Stroke::new(1.0_f32, LINE));
-                ui.add_space(6.0);
-
                 ui.horizontal_wrapped(|ui| {
                     if btn(
                         ui,
@@ -823,7 +791,13 @@ fn show_main_area(ctx: &egui::Context, app: &mut AppState) {
                                 }
                             }
                             TabId::Profiles => panels::profiles::show(ui, app),
-                            TabId::Capture => panels::capture::show(ui, app),
+                            TabId::Capture => {
+                                if app.settings.enable_capture {
+                                    panels::capture::show(ui, app);
+                                } else {
+                                    panels::lighting::show(ui, app);
+                                }
+                            }
                             TabId::Settings => panels::settings::show(ui, app),
                         }
                     });
