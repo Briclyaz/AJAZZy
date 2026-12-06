@@ -406,6 +406,26 @@ impl HidService {
         }
         let _ = self.cmd_tx.send(HidCommand::Shutdown);
     }
+
+    /// Returns a thread-safe closure that aborts HID I/O and requests shutdown.
+    pub fn shutdown_handle(&self) -> impl Fn() + Send + Sync + 'static {
+        let shutting_down = self.shutting_down.clone();
+        let logger = self.logger.clone();
+        let active_handle = self.active_handle.clone();
+        let cmd_tx = self.cmd_tx.clone();
+        move || {
+            if shutting_down.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            logger.close();
+            if let Ok(mut guard) = active_handle.lock() {
+                if let Some(h) = guard.take() {
+                    h.stop();
+                }
+            }
+            let _ = cmd_tx.send(HidCommand::Shutdown);
+        }
+    }
 }
 
 impl Drop for HidService {

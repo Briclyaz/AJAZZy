@@ -51,6 +51,13 @@ use theme::{
     subtle_card_frame, text_bold, text_semibold, BtnKind,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TitlebarAction {
+    None,
+    MinimizeToTray,
+    CloseApp,
+}
+
 #[derive(Debug, Clone, Copy)]
 enum TrayAction {
     Show,
@@ -314,6 +321,7 @@ impl AjazzyApp {
             force_quit.clone(),
             tray_hidden.clone(),
             hwnd.clone(),
+            state.hid.shutdown_handle(),
         );
 
         Self {
@@ -363,6 +371,7 @@ fn setup_tray(
     force_quit: Arc<AtomicBool>,
     tray_hidden: Arc<AtomicBool>,
     hwnd_atom: Arc<AtomicIsize>,
+    hid: impl Fn() + Send + Sync + 'static,
 ) -> Option<TrayIcon> {
     let (rgba, w, h) = theme::generate_app_icon_rgba();
     let icon = TrayIconAsset::from_rgba(rgba, w, h).ok()?;
@@ -405,6 +414,7 @@ fn setup_tray(
     let fq = force_quit;
     let hidden_menu = tray_hidden;
     let hwnd_menu = hwnd_atom;
+    let hid_menu = hid;
     MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
         if ev.id == id_show {
             let _ = tx_menu.send(TrayAction::Show);
@@ -412,6 +422,7 @@ fn setup_tray(
         } else if ev.id == id_quit {
             fq.store(true, Ordering::SeqCst);
             let _ = tx_menu.send(TrayAction::Quit);
+            hid_menu();
             if let Some(hwnd) = ensure_hwnd(&hwnd_menu) {
                 unsafe {
                     if IsWindowVisible(hwnd).as_bool() {
@@ -422,6 +433,12 @@ fn setup_tray(
             }
             ctx_menu.send_viewport_cmd(ViewportCommand::Close);
             ctx_menu.request_repaint();
+            // eframe may not run App::update() while the viewport is hidden (Visible(false)),
+            // so ensure process termination completes promptly after HID shutdown.
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(150));
+                std::process::exit(0);
+            });
         }
     }));
 
@@ -502,12 +519,15 @@ impl eframe::App for AjazzyApp {
             return;
         }
 
-        if ctx.input(|i| i.viewport().close_requested())
-            && self.state.hide_to_tray_on_close
-            && !self.force_quit.load(Ordering::SeqCst)
-        {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            win32_hide_to_tray(&self.hwnd, &self.tray_hidden, ctx);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if self.state.hide_to_tray_on_close && !self.force_quit.load(Ordering::SeqCst) {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.state.save_on_exit();
+                win32_hide_to_tray(&self.hwnd, &self.tray_hidden, ctx);
+            } else {
+                self.begin_fast_quit(ctx);
+                return;
+            }
         }
 
         let is_hidden_or_minimized = self.tray_hidden.load(Ordering::SeqCst)
@@ -537,10 +557,18 @@ impl eframe::App for AjazzyApp {
             return;
         }
 
-        show_custom_titlebar(ctx, &self.state, &self.brand_icon_tex, &self.hwnd, &self.tray_hidden);
-        if self.tray_hidden.load(Ordering::SeqCst) {
-            self.state.set_in_tray(true);
-            return;
+        match show_custom_titlebar(ctx, &self.state, &self.brand_icon_tex) {
+            TitlebarAction::MinimizeToTray => {
+                self.state.save_on_exit();
+                win32_hide_to_tray(&self.hwnd, &self.tray_hidden, ctx);
+                self.state.set_in_tray(true);
+                return;
+            }
+            TitlebarAction::CloseApp => {
+                self.begin_fast_quit(ctx);
+                return;
+            }
+            TitlebarAction::None => {}
         }
         show_sidebar(ctx, &mut self.state);
         show_main_area(ctx, &mut self.state);
@@ -680,11 +708,10 @@ fn show_custom_titlebar(
     ctx: &egui::Context,
     app: &AppState,
     brand_icon: &egui::TextureHandle,
-    hwnd: &AtomicIsize,
-    tray_hidden: &AtomicBool,
-) {
+) -> TitlebarAction {
     let ru = app.lang == Lang::Ru;
     let screen = ctx.screen_rect();
+    let mut action = TitlebarAction::None;
 
     let p = palette();
     egui::TopBottomPanel::top("custom_titlebar")
@@ -708,16 +735,27 @@ fn show_custom_titlebar(
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
+                    let close_tip = if app.hide_to_tray_on_close {
+                        if ru { "Свернуть в трей" } else { "Minimize to Tray" }
+                    } else if ru {
+                        "Закрыть"
+                    } else {
+                        "Close"
+                    };
                     if titlebar_ctrl_button(
                         ui,
                         "tb_close_tray",
                         Icon::Close,
                         true,
-                        if ru { "Свернуть в трей" } else { "Minimize to Tray" },
+                        close_tip,
                     )
                     .clicked()
                     {
-                        win32_hide_to_tray(hwnd, tray_hidden, ctx);
+                        action = if app.hide_to_tray_on_close {
+                            TitlebarAction::MinimizeToTray
+                        } else {
+                            TitlebarAction::CloseApp
+                        };
                     }
                     let min_resp = titlebar_ctrl_button(
                         ui,
@@ -752,6 +790,7 @@ fn show_custom_titlebar(
                 Stroke::new(1.0_f32, p.line),
             );
         });
+    action
 }
 
 fn compact_device_pill(

@@ -19,7 +19,7 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - **Audio Crackling on Rapid Key Spam:** Fixed periodic audio glitches/crackling in `ak820-audio` when spamming keys rapidly by keeping WinMM `waveOut` fed with silence for `2s` (`IDLE_CLOSE_AFTER`) to avoid WASAPI underrun restarts, preparing the `4`-buffer ring once in `WaveDevice::open`, and crossfading overlapping thock voices (`VOICE_FADE_STEP`, `MIN_TRIGGER_GAP = 28ms`).
-- **Instant System Tray Quit:** Fixed slow shutdown and eliminated the brief Connect-screen flash when exiting via `Quit` from the system tray.
+- **Instant System Tray Quit & Close `[X]` Toggle Fix:** Respects the `Minimize to Tray on Close` (`[X]`) setting in the custom titlebar instead of always hiding to tray, saves state before hiding, and ensures `Quit` from the tray context menu exits cleanly even when `eframe` suspends updates for hidden windows (via `HidService::shutdown_handle()` + immediate exit fallback).
 - **USB-C Battery Pill:** Hid the stale/bogus `16%` battery indicator when connected over `USB-C` so battery percentage is only shown in `2.4 GHz` wireless mode.
 
 ## [v0.2 RELEASE] - 2026-12-06
