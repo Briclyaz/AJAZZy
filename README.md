@@ -7,7 +7,7 @@
 **Ultra-lightweight native Windows HID configurator for AJAZZ AK820 & AK820 MAX ULTRA HE — pure Rust, GPU-accelerated via Vulkan (`wgpu`), zero runtime dependencies.**
 
 <p>
-  <a href="https://github.com/Briclyaz/AJAZZy/releases/tag/v0.4-release"><img alt="version v0.4 RELEASE" src="https://img.shields.io/badge/release-v0.4%20RELEASE-e3b419"></a>
+  <a href="https://github.com/Briclyaz/AJAZZy/releases/tag/v0.5-release"><img alt="version v0.5 RELEASE" src="https://img.shields.io/badge/release-v0.5%20RELEASE-e3b419"></a>
   <a href="LICENSE"><img alt="license: AGPL v3" src="https://img.shields.io/badge/license-AGPL--3.0-e3b419"></a>
   <a href="https://www.rust-lang.org"><img alt="Rust Native Win32 HID" src="https://img.shields.io/badge/Rust-Native%20Win32%20HID-000000?logo=rust&logoColor=white"></a>
   <a href="https://wgpu.rs"><img alt="Vulkan / wgpu" src="https://img.shields.io/badge/Renderer-Vulkan%20%2F%20wgpu-AC162C?logo=vulkan&logoColor=white"></a>
@@ -15,7 +15,7 @@
 </p>
 
 <p>
-  <a href="#download--quick-start"><strong>⬇ Download v0.4 RELEASE</strong></a> •
+  <a href="#download--quick-start"><strong>⬇ Download v0.5 RELEASE</strong></a> •
   <a href="#screenshots">Screenshots</a> •
   <a href="#why-ajazzy">Why AJAZZy</a> •
   <a href="#supported-hardware">Supported Hardware</a> •
@@ -35,12 +35,12 @@
 
 ---
 
-## What's New in `v0.4 RELEASE`
+## What's New in `v0.5 RELEASE`
 
-- **Vulkan `wgpu` Renderer:** Migrated `eframe` from legacy rendering to hardware-accelerated **`wgpu`** (`VULKAN` primary with `DX12` fallback) for crisp, low-latency UI rendering.
-- **Windows 11 Fluent Tray Battery Icon:** Optional taskbar battery indicator (*Settings → Show battery level in Windows tray*) with a procedural `32×32` Fluent horizontal gauge, low-battery alert tint (`≤ 20%`), charging lightning bolt, localized EN/RU tooltips, and automatic light/dark taskbar theme detection (`SystemUsesLightTheme`).
-- **USB-C + 2.4 GHz Battery Telemetry:** Live battery percentage and charging state now update over **both USB-C and 2.4 GHz** in the sidebar, QC card, tray icon, and diagnostics reports.
-- **`0%` CPU Tray Idle & Instant Exit:** Eliminates hidden-window repaint polling when minimized to tray, trims the process working set (`SetProcessWorkingSetSize`), drops splash textures after startup, removes unused fallback fonts (`default_fonts` / `seguisym.ttf`), and hides + terminates cleanly with zero frozen frames on quit.
+- **13 Live Software RGB Effects:** New **Live RGB** studio tab with 4 WASAPI audio-reactive effects (`Spectrum Bars`, `Bass Pulse`, `Audio Wave`, `Audio Party`), 5 generative 2D shaders (`Plasma`, `Matrix Rain`, `Perlin Aurora`, `Fire`, `Spiral Galaxy`), and 4 global Raw Input reactive effects (`Reactive Ripple`, `Typing Heatmap`, `Key Splash`, `Reactive Cross`) — streamed to RAM (`mode = 128` + `0x24` delta) with zero flash wear.
+- **Adaptive AGC Audio Capture:** Built-in WASAPI loopback/capture engine with 32-bit float, 24-bit, and 16-bit PCM support, adaptive gain control for quiet Windows volumes, and `-72 dBFS` noise gate.
+- **Fast & Reliable 2.4 GHz Profile Switching:** Diff-based profile uploads only write sections that actually changed (~515 ms instead of ~3.6 s), tolerate transient `0x55 0xFC 0x04` RF notices, clamp wired-only `4000/8000 Hz` polling rates to `1000 Hz` on 2.4 GHz, and auto-clear the `Lost` badge on successful replies.
+- **Stability & UI Polish:** Fixed unplug freeze/crash (`0xC0000005`), Hall-effect calibration pause during Live RGB, sidebar & Live RGB control overflow, removed the redundant stage topbar (moved `Key sound` to Settings), and restored the embedded Windows icon in `AJAZZy.exe`.
 
 Full release history in [`CHANGELOG.md`](CHANGELOG.md).
 
@@ -96,7 +96,7 @@ Full release history in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Download & Quick Start
 
-1. Download **`AJAZZy.exe`** from [**GitHub Releases (`v0.4-release`)**](https://github.com/Briclyaz/AJAZZy/releases/latest).
+1. Download **`AJAZZy.exe`** from [**GitHub Releases (`v0.5-release`)**](https://github.com/Briclyaz/AJAZZy/releases/latest).
 2. Connect your keyboard via **USB-C** or plug in the **2.4 GHz wireless dongle**.
 3. Close any official AJAZZ software if running so it does not hold an exclusive HID lock.
 4. Run **`AJAZZy.exe`** — it auto-connects on launch, or lets you test everything offline via **Explore in Demo**.
@@ -133,7 +133,7 @@ cargo test --workspace
 
 ```text
 ├── native/
-│   ├── Cargo.toml                 Rust workspace (v0.4.0)
+│   ├── Cargo.toml                 Rust workspace (v0.5.0)
 │   ├── build-portable.ps1         Workspace tests + static GNU build -> release/AJAZZy.exe
 │   ├── vendor/windows-link/       Static import bridge for standalone Windows GNU builds
 │   └── crates/

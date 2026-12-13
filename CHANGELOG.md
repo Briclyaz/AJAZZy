@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.5 RELEASE] - 2026-12-13
+
+### Added
+
+- **13 Live Software RGB Effects (Audio, Generative 2D & Reactive):** Added a dedicated **Live RGB** subtab in Lighting (`live_rgb.rs`, `raw_input.rs`) with 4 audio-reactive effects (`Spectrum Bars`, `Bass Pulse`, `Audio Wave`, `Audio Party`), 5 generative 2D shaders (`Plasma`, `Matrix Rain`, `Perlin Aurora`, `Fire`, `Spiral Galaxy`), and 4 global Raw Input reactive effects (`Reactive Ripple`, `Typing Heatmap`, `Key Splash`, `Reactive Cross`), complete with 6 curated palettes, real-time board preview, measured hardware FPS readout, per-effect parameter persistence, and profile snapshots (`LiveRgbProfileSnap`).
+- **WASAPI Loopback Audio Capture with Adaptive AGC & Noise Gate:** Added `ak820-audio/src/capture.rs` supporting 32-bit float, 24-bit packed PCM, and 16-bit PCM WASAPI loopback/capture endpoints, 1024-sample Hann FFT, adaptive automatic gain control (up to `140×` for quiet Windows system volumes such as 40%), smooth `-72 dBFS` noise gate, and device picker with refresh.
+- **RAM-Only Live RGB Delta Streaming (`mode = 128` + `0x24`):** Added `encode_hfd_live_custom_buffer` and `build_hfd_live_custom_delta_packets` (`header[6] = 0`, zero flash wear) skipping empty and perceptually unchanged chunks, using hardware flow-controlled bursts over USB-C and ACK-paced writes over 2.4 GHz, with automatic restoration of built-in lighting when disabled or exiting.
+
+### Changed
+
+- **2.4 GHz Diff-Based Profile Upload:** `HidService` (`service.rs`) now caches the last-known hardware profile (`last_hw_profile`) and uploads only changed sections during `HfdLoadFullProfile`, reducing typical 2.4 GHz profile switches from 151 packets / 7 flash commits (~3.6 s) to only the modified section (~515 ms), and clamps wired-only `4000/8000 Hz` polling rates to `1000 Hz` over 2.4 GHz.
+- **Cleaner Stage Header & Settings:** Removed the redundant stage topbar pill strip across tabs (`Lighting`, `Per-Key`, `Magnetic (HE)`, `Keys & Macros`) and moved the `Key sound (Thock)` toggle into Settings (`panels/settings.rs`).
+- **Version Bump:** Updated workspace version in `native/Cargo.toml` to `0.5.0` and `APP_VERSION` in `ak820-app` to `"v0.5 RELEASE"`.
+
+### Fixed
+
+- **Device Unplug Freeze & Crash (`0xC0000005` / `BEX64`):** Fixed Win32 overlapped `ReadFile`/`WriteFile` IRP lifetime and disconnect teardown in `win32_hid.rs` and `service.rs` so unplugging the keyboard while `AJAZZy.exe` is running disconnects cleanly without freezing or crashing.
+- **2.4 GHz Profile Apply Errors & Sticky `Lost` Badge:** Matched official AJAZZ transport behavior (`check_addr = false`, `2000 ms` timeout, `5` retries, `120 ms` inter-section gap, transient `0x55 0xFC 0x04` grace window + backoff), awaited `0x55 0x67` ACK on `HfdStopSimulation`, surfaced exact failure details (`error_detail`) in partial-apply toasts, and cleared `hfd_24g_disconnected` automatically on any successful HFD response.
+- **Hall-Effect Calibration vs. Live RGB Conflict:** Automatically pauses Live RGB streaming (`PausedCalibration` / `cal_active || sim_active`) while sensor calibration or live travel monitoring is active, and clarified onboard flash calibration persistence in `panels/he.rs`.
+- **Sidebar & Live RGB Layout Overflow + Embedded EXE Icon:** Fixed horizontal wrapping/truncation in the sidebar device pills and narrow Live RGB controls (bounded audio `ComboBox`, full-width `FPS Cap` segmented bar, visible slider rails), added layout regression tests, and restored the embedded Windows application icon (`icon_res.o`) in `AJAZZy.exe`.
+
 ## [v0.4 RELEASE] - 2026-12-07
 
 ### Added
