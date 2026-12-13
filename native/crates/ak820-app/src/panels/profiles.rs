@@ -41,8 +41,10 @@ fn show_hfd_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
             ) {
                 let idx = next as u8;
                 app.onboard_profile_idx = idx;
-                if app.connected {
+                if app.connected && max_slots > 1 {
                     app.busy = Some("switch_profile".to_owned());
+                    app.hid.clear_pending_live_rgb();
+                    app.sync_live_rgb_engine();
                     app.hid.send(HidCommand::HfdSwitchOnboardProfile(idx));
                 }
             }
@@ -79,6 +81,8 @@ fn show_hfd_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                                     app.he_profiles = app.store.add_he_profile(imported.clone());
                                     if app.connected {
                                         app.busy = Some("load_profile".to_owned());
+                                        app.hid.clear_pending_live_rgb();
+                                        app.sync_live_rgb_engine();
                                         app.hid.send(HidCommand::HfdLoadFullProfile {
                                             profile: imported,
                                             rt_precision: app.hfd_device_info.rt_precision,
@@ -168,6 +172,18 @@ fn show_hfd_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
                             if is_active {
                                 pill_badge_icon(ui, Some(Icon::Check), if ru { "Активный" } else { "Active" }, p.mustard_2, p.mustard_ink, p.mustard);
                             }
+                            if let Some(live) = &prof.live_rgb {
+                                if live.enabled {
+                                    pill_badge_icon(
+                                        ui,
+                                        Some(Icon::Sparkles),
+                                        &format!("LIVE · {}", live.active_effect.name(ru)),
+                                        p.surface,
+                                        p.mustard_ink,
+                                        p.mustard_tile_border,
+                                    );
+                                }
+                            }
                         });
                         muted_note(
                             ui,
@@ -208,17 +224,37 @@ fn show_hfd_profiles(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
 
         if let Some(idx) = load_idx {
             let prof = app.he_profiles[idx].clone();
+            let live_snap = prof.live_rgb.clone();
             app.hfd_led_dirty_at = None;
             app.hfd_game_mode_pending = 0;
             app.store.set_active_he_name(Some(&prof.name));
             app.set_he_profile(prof.clone());
             if app.connected {
+                // Pause Live RGB before uploading all flash sections, then apply the profile's
+                // Live RGB config (it will resume cleanly once HfdFullProfileApplied clears `busy`).
                 app.busy = Some("load_profile".to_owned());
+                app.hid.clear_pending_live_rgb();
+                if let Some(s) = &live_snap {
+                    app.live_rgb_config.active_effect = s.active_effect;
+                    app.live_rgb_config
+                        .per_effect
+                        .insert(s.active_effect, s.params.clone());
+                    app.live_rgb_config.enabled = s.enabled;
+                    app.lighting_subtab = if s.enabled {
+                        crate::app_state::LightingSubTab::Live
+                    } else {
+                        crate::app_state::LightingSubTab::BuiltIn
+                    };
+                    app.save_live_rgb();
+                }
+                app.sync_live_rgb_engine();
                 app.hid.send(HidCommand::HfdLoadFullProfile {
                     profile: prof,
                     rt_precision: app.hfd_device_info.rt_precision,
                     macro_space_size: app.hfd_device_info.macro_space_size,
                 });
+            } else {
+                app.apply_profile_live_rgb(live_snap.as_ref());
             }
         }
         if let Some(name) = del_name {

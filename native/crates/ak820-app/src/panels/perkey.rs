@@ -17,9 +17,6 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
     let ru = app.lang == Lang::Ru;
     let is_hfd = app.is_hfd();
 
-    crate::show_stage_topbar(ui, app, ru);
-    ui.add_space(4.0);
-
     let sel_primary = if is_hfd {
         app.hfd_perkey_selected.first().copied()
     } else {

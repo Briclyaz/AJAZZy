@@ -15,6 +15,7 @@
 native/target/
 **/target/
 ak820-data/
+release/
 
 # Capture-panel exports (local test data)
 /ak820-capture-*.json

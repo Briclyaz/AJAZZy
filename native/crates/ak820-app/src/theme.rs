@@ -236,6 +236,7 @@ pub fn apply_theme_style(ctx: &egui::Context, dark: bool) {
     style.visuals.menu_corner_radius = CornerRadius::same(10);
     style.visuals.selection.bg_fill = p.mustard_2;
     style.visuals.selection.stroke = Stroke::new(1.5_f32, p.ink);
+    style.visuals.slider_trailing_fill = true;
 
     let w = &mut style.visuals.widgets;
     w.noninteractive.bg_fill = p.surface_2;
@@ -287,7 +288,7 @@ pub fn apply_theme_style(ctx: &egui::Context, dark: bool) {
     ctx.set_style(style);
 }
 
-fn install_fonts(ctx: &egui::Context) {
+pub fn install_fonts(ctx: &egui::Context) {
     const INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
     const INTER_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.ttf");
     const INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
@@ -551,20 +552,39 @@ pub fn pill_badge_icon(
     text_color: Color32,
     border: Color32,
 ) {
-    Frame::NONE
-        .fill(fill)
-        .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(99))
-        .inner_margin(Margin::symmetric(9, 3))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                if let Some(ic) = icon {
-                    crate::icons::ui_icon(ui, ic, 12.0, text_color);
-                }
-                ui.label(text_semibold(text, 12.0).color(text_color));
-            });
-        });
+    let font = font_semibold(12.0);
+    let max_w = ui.max_rect().width().max(48.0);
+    let pad_x = 9.0;
+    let icon_w = if icon.is_some() { 12.0 + 5.0 } else { 0.0 };
+    let max_text_w = (max_w - pad_x * 2.0 - icon_w).max(16.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, text_color);
+    job.wrap.max_width = max_text_w;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = ui.painter().layout_job(job);
+    let desired = Vec2::new(
+        (galley.size().x + icon_w + pad_x * 2.0).min(max_w),
+        (galley.size().y + 6.0).max(22.0),
+    );
+
+    let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(99), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(99),
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
+
+    let mut x = rect.left() + pad_x;
+    if let Some(ic) = icon {
+        let ic_rect = Rect::from_center_size(Pos2::new(x + 6.0, rect.center().y), Vec2::splat(12.0));
+        draw_icon(painter, ic_rect, ic, text_color);
+        x += 17.0;
+    }
+    let text_pos = Pos2::new(x, rect.center().y - galley.size().y * 0.5);
+    painter.with_clip_rect(rect.shrink(1.0)).galley(text_pos, galley, text_color);
 }
 
 pub fn toggle_switch(ui: &mut egui::Ui, checked: &mut bool) -> egui::Response {

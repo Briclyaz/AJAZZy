@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use ak820_audio::ThockPlayer;
+use ak820_audio::{list_audio_endpoints, AudioEndpointInfo, ThockPlayer};
 use ak820_hid::{HidCommand, HidEvent, HidGroupChoice, HidService};
 use ak820_proto::hfd_protocol::{
     create_default_he_profile, default_hfd_device_info, HFD_LED_CUSTOM_MODE,
@@ -18,12 +18,13 @@ use ak820_proto::report::{DiagnosticReport, KeyboardReads};
 use ak820_proto::store::{LastDevice, PortableStore};
 use ak820_proto::types::{
     ConnectType, DemoModel, DeviceInfo, HeProfile, HfdCalibrationState, HfdCustomLed,
-    HfdDeviceInfo, HfdKeyBinding, HfdKeyPageType, HfdMagneticAxisRT, LightingState, Profile,
-    ProtocolFamilyResolved, Settings, TabId,
+    HfdDeviceInfo, HfdKeyBinding, HfdKeyPageType, HfdMagneticAxisRT, LightingState, LiveRgbConfig,
+    LiveRgbProfileSnap, Profile, ProtocolFamilyResolved, Settings, TabId,
 };
 use eframe::egui;
 
 use crate::board_render::{BoardIdDomain, BoardVisualModel, LightingSimParams, SimPattern};
+use crate::live_rgb::{LivePreviewSnapshot, LiveRgbEngine, LiveRuntimeState};
 use crate::updater::{spawn_update_check, UpdateEvent};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +67,12 @@ pub enum HeSubTab {
     Actuation,
     Advanced,
     Calibration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LightingSubTab {
+    BuiltIn,
+    Live,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,6 +183,14 @@ pub struct AppState {
     pub hfd_paint_color: [u8; 3],
     pub hfd_perkey_selected: Vec<u8>,
 
+    // Live RGB engine (QMK / OpenRGB software streaming)
+    pub lighting_subtab: LightingSubTab,
+    pub live_rgb_config: LiveRgbConfig,
+    pub live_rgb: LiveRgbEngine,
+    pub live_rgb_preview: LivePreviewSnapshot,
+    pub audio_endpoints: Vec<AudioEndpointInfo>,
+    pub audio_endpoints_loaded: bool,
+
     // HE state
     pub he_selected_keys: Vec<u8>,
     pub he_calibration: HfdCalibrationState,
@@ -269,6 +284,17 @@ impl AppState {
         let thock = ThockPlayer::new();
         thock.set_suspended(!prefs.key_sound);
 
+        let live_rgb_config = store.load_live_rgb();
+        let lighting_subtab = if live_rgb_config.enabled {
+            LightingSubTab::Live
+        } else {
+            LightingSubTab::BuiltIn
+        };
+        let live_rgb = LiveRgbEngine::spawn(
+            hid.live_rgb_sender_handle(),
+            hid.live_actual_fps_handle(),
+        );
+
         let state = Self {
             hid,
             hid_rx,
@@ -338,6 +364,13 @@ impl AppState {
             hfd_paint_color: [0x9D, 0x3D, 0xFF],
             hfd_perkey_selected: Vec::new(),
 
+            lighting_subtab,
+            live_rgb_config,
+            live_rgb,
+            live_rgb_preview: LivePreviewSnapshot::default(),
+            audio_endpoints: Vec::new(),
+            audio_endpoints_loaded: false,
+
             he_selected_keys: vec![34], // W default selected (AK820 MAX HE slot 34)
             he_calibration: HfdCalibrationState::default(),
             he_subtab: HeSubTab::Actuation,
@@ -372,6 +405,7 @@ impl AppState {
         };
 
         // Initial non-intrusive HID scan on startup
+        state.sync_live_rgb_engine();
         state.scan_devices();
         #[cfg(not(test))]
         if !std::env::args().any(|a| a == "--no-update" || a == "--smoke-check") {
@@ -438,6 +472,86 @@ impl AppState {
             }
         } else {
             self.hfd_battery_poll_at = None;
+        }
+        self.sync_live_rgb_engine();
+    }
+
+    pub fn sync_live_rgb_engine(&self) {
+        let rt = LiveRuntimeState {
+            config: self.live_rgb_config.clone(),
+            connected_hfd: self.connected && self.is_hfd(),
+            is_24g: self.is_24g(),
+            lighting_version: self.hfd_device_info.lighting_version,
+            is_sleeping: self.hfd_sleep_label == Some("sleeping"),
+            is_24g_lost: self.hfd_24g_disconnected,
+            battery_level: self.hfd_device_info.battery_level,
+            charging: self.hfd_device_info.charge_status != 0,
+            in_tray: self.in_tray,
+            demo_mode: self.demo_mode && self.is_hfd(),
+            paused_by_he: self.he_calibration.active
+                || self.he_calibration.simulating
+                || self.he_sim_requested
+                || self.busy.is_some(),
+        };
+        self.live_rgb.update_runtime(rt);
+    }
+
+    pub fn save_live_rgb(&self) {
+        self.store.save_live_rgb(&self.live_rgb_config);
+    }
+
+    pub fn set_live_rgb_enabled(&mut self, enabled: bool) {
+        let prev = self.live_rgb_config.enabled;
+        self.live_rgb_config.enabled = enabled;
+        self.save_live_rgb();
+        if prev && !enabled {
+            self.hid.clear_pending_live_rgb();
+            self.sync_live_rgb_engine();
+            if self.connected && self.is_hfd() {
+                if self.he_profile.lighting.mode == HFD_LED_CUSTOM_MODE
+                    && !self.he_profile.custom_leds.is_empty()
+                {
+                    self.hid.send(HidCommand::HfdApplyCustomLeds(
+                        self.he_profile.custom_leds.clone(),
+                    ));
+                }
+                self.hid
+                    .send(HidCommand::HfdApplyLedEffect(self.he_profile.lighting.clone()));
+            }
+        } else {
+            if !prev && enabled {
+                self.hid.clear_pending_live_rgb();
+            }
+            self.sync_live_rgb_engine();
+        }
+    }
+
+    pub fn apply_profile_live_rgb(&mut self, snap: Option<&LiveRgbProfileSnap>) {
+        if let Some(s) = snap {
+            self.live_rgb_config.active_effect = s.active_effect;
+            self.live_rgb_config
+                .per_effect
+                .insert(s.active_effect, s.params.clone());
+            self.lighting_subtab = if s.enabled {
+                LightingSubTab::Live
+            } else {
+                LightingSubTab::BuiltIn
+            };
+            self.set_live_rgb_enabled(s.enabled);
+        }
+    }
+
+    pub fn refresh_audio_endpoints(&mut self) {
+        self.audio_endpoints = list_audio_endpoints();
+        self.audio_endpoints_loaded = true;
+    }
+
+    /// Stops Live RGB streaming and synchronously restores the keyboard's previous built-in
+    /// firmware effect on app exit while preserving `live_rgb.enabled` for next startup.
+    pub fn restore_hardware_led_for_exit(&mut self) {
+        self.live_rgb.shutdown();
+        if self.live_rgb_config.enabled && self.connected && self.is_hfd() {
+            self.hid.restore_hfd_led_sync(&self.he_profile.lighting);
         }
     }
 
@@ -522,6 +636,7 @@ impl AppState {
                     self.hid.send(HidCommand::HfdStopSimulation {
                         frame_version: self.hfd_device_info.frame_version,
                     });
+                    self.sync_live_rgb_engine();
                 }
             }
             self.tab = next;
@@ -552,6 +667,7 @@ impl AppState {
 
     pub fn save_on_exit(&mut self) {
         self.save_prefs();
+        self.save_live_rgb();
         if self.is_hfd() || self.demo_mode {
             self.save_current_he_profile();
             self.store.set_active_he_name(Some(&self.he_profile.name));
@@ -563,6 +679,12 @@ impl AppState {
 
     pub fn save_current_he_profile(&mut self) {
         self.he_profile.device_info = Some(self.hfd_device_info.clone());
+        let active_eff = self.live_rgb_config.active_effect;
+        self.he_profile.live_rgb = Some(LiveRgbProfileSnap {
+            enabled: self.live_rgb_config.enabled,
+            active_effect: active_eff,
+            params: self.live_rgb_config.params_for(active_eff),
+        });
         let saved = self.store.add_he_profile(self.he_profile.clone());
         self.he_profiles = saved;
     }
@@ -593,24 +715,38 @@ impl AppState {
     }
 
     pub fn disconnect(&mut self) {
-        if self.he_calibration.active && self.connected && self.is_hfd() {
+        let skip_stop_cmds = self.hfd_24g_disconnected;
+        if !skip_stop_cmds && self.he_calibration.active && self.connected && self.is_hfd() {
             self.hid.send(HidCommand::HfdStopCalibration {
                 frame_version: self.hfd_device_info.frame_version,
             });
         }
-        if self.he_calibration.simulating && self.connected && self.is_hfd() {
+        if !skip_stop_cmds && self.he_calibration.simulating && self.connected && self.is_hfd() {
             self.hid.send(HidCommand::HfdStopSimulation {
                 frame_version: self.hfd_device_info.frame_version,
             });
         }
+        let had_stop_cmds = !skip_stop_cmds
+            && self.connected
+            && self.is_hfd()
+            && (self.he_calibration.active || self.he_calibration.simulating);
+        if !had_stop_cmds {
+            self.hid.interrupt_active();
+        }
         self.connected = false;
         self.demo_mode = false;
         self.device_info = None;
+        self.hfd_24g_disconnected = false;
+        self.hfd_sleep_label = None;
+        self.hfd_led_dirty_at = None;
+        self.hfd_game_mode_pending = 0;
         self.he_calibration.active = false;
         self.he_calibration.simulating = false;
         self.he_sim_requested = false;
         self.he_sim_unsupported = false;
         self.he_last_travel_at = None;
+        self.hid.clear_pending_live_rgb();
+        self.sync_live_rgb_engine();
         self.hid.send(HidCommand::Disconnect);
     }
 
@@ -638,6 +774,7 @@ impl AppState {
                 }
             }
         }
+        self.sync_live_rgb_engine();
     }
 
     pub fn switch_demo_model(&mut self, model: DemoModel) {
@@ -656,6 +793,7 @@ impl AppState {
                 }
             }
         }
+        self.sync_live_rgb_engine();
     }
 
     pub fn mark_hfd_led_dirty(&mut self) {
@@ -930,6 +1068,8 @@ impl AppState {
             && !self.he_sim_unsupported
         {
             self.he_sim_requested = true;
+            self.hid.clear_pending_live_rgb();
+            self.sync_live_rgb_engine();
             self.hid.send(HidCommand::HfdStartSimulation {
                 frame_version: self.hfd_device_info.frame_version,
             });
@@ -969,6 +1109,17 @@ impl AppState {
                     frame_version: self.hfd_device_info.frame_version,
                 });
             }
+        }
+
+        // Refresh live RGB preview snapshot only while visible on the Lighting tab
+        if !self.in_tray
+            && self.is_active_workspace()
+            && self.is_hfd()
+            && self.live_rgb_config.enabled
+            && self.tab == TabId::Lighting
+        {
+            self.live_rgb_preview = self.live_rgb.preview_snapshot();
+            ctx.request_repaint_after(Duration::from_millis(33));
         }
 
         // Drain HID events
@@ -1031,6 +1182,13 @@ impl AppState {
         }
     }
 
+    fn mark_hfd_link_alive(&mut self) {
+        self.hfd_24g_disconnected = false;
+        if self.hfd_sleep_label == Some("sleeping") {
+            self.hfd_sleep_label = Some("awake");
+        }
+    }
+
     fn handle_hid_event(&mut self, ev: HidEvent) {
         match ev {
             HidEvent::Scanned(choices) => {
@@ -1081,16 +1239,23 @@ impl AppState {
                         report_id_mode: self.settings.report_id_mode,
                     });
                 }
+                self.sync_live_rgb_engine();
             }
             HidEvent::Disconnected { unplugged, reason } => {
                 self.busy = None;
                 self.connected = false;
                 self.device_info = None;
+                self.hfd_24g_disconnected = false;
+                self.hfd_sleep_label = None;
+                self.hfd_led_dirty_at = None;
+                self.hfd_game_mode_pending = 0;
                 self.he_calibration.active = false;
                 self.he_calibration.simulating = false;
                 self.he_sim_requested = false;
                 self.he_sim_unsupported = false;
                 self.he_last_travel_at = None;
+                self.hid.clear_pending_live_rgb();
+                self.sync_live_rgb_engine();
                 if unplugged {
                     let msg = reason.unwrap_or_else(|| {
                         if self.lang == Lang::Ru {
@@ -1174,6 +1339,7 @@ impl AppState {
             }
             HidEvent::HfdStateLoaded(profile, mut dev_info, batt, prof_idx) => {
                 self.busy = None;
+                self.mark_hfd_link_alive();
                 self.set_he_profile(*profile);
                 if let Some(b) = batt {
                     dev_info.battery_level = b.min(100);
@@ -1184,6 +1350,10 @@ impl AppState {
                 self.onboard_profile_idx = prof_idx;
                 self.hfd_led_dirty_at = None;
                 self.save_current_he_profile();
+                if self.live_rgb_config.enabled {
+                    self.hid.clear_pending_live_rgb();
+                }
+                self.sync_live_rgb_engine();
                 self.notify(
                     if self.lang == Lang::Ru {
                         "Состояние клавиатуры синхронизировано"
@@ -1195,6 +1365,7 @@ impl AppState {
             }
             HidEvent::HfdLedApplied(led) => {
                 self.busy = None;
+                self.mark_hfd_link_alive();
                 if self.hfd_led_dirty_at.is_none() {
                     self.he_profile.lighting = led;
                     self.save_current_he_profile();
@@ -1202,6 +1373,7 @@ impl AppState {
             }
             HidEvent::HfdCustomLedsApplied(leds) => {
                 self.busy = None;
+                self.mark_hfd_link_alive();
                 self.set_hfd_custom_leds(leds);
                 self.save_current_he_profile();
                 self.notify(
@@ -1215,6 +1387,7 @@ impl AppState {
             }
             HidEvent::HfdGameModeApplied(gm) => {
                 self.busy = None;
+                self.mark_hfd_link_alive();
                 self.hfd_game_mode_pending = self.hfd_game_mode_pending.saturating_sub(1);
                 if self.hfd_game_mode_pending == 0 {
                     self.he_profile.game_mode = gm;
@@ -1231,6 +1404,7 @@ impl AppState {
             }
             HidEvent::HfdKeymapApplied(km) => {
                 self.busy = None;
+                self.mark_hfd_link_alive();
                 self.he_profile.keymap = km;
                 self.save_current_he_profile();
                 self.notify(
@@ -1244,6 +1418,7 @@ impl AppState {
             }
             HidEvent::HfdFnKeymapApplied(fn_km) => {
                 self.busy = None;
+                self.mark_hfd_link_alive();
                 self.he_profile.fn_keymap = fn_km;
                 self.save_current_he_profile();
                 self.notify(
@@ -1257,6 +1432,7 @@ impl AppState {
             }
             HidEvent::HfdMagneticRtApplied(rt) => {
                 self.busy = None;
+                self.mark_hfd_link_alive();
                 self.he_profile.magnetic_axis_rt = rt;
                 self.save_current_he_profile();
                 self.notify(
@@ -1270,6 +1446,7 @@ impl AppState {
             }
             HidEvent::HfdDksApplied(dks) => {
                 self.busy = None;
+                self.mark_hfd_link_alive();
                 self.he_profile.dks = dks;
                 self.save_current_he_profile();
                 self.notify(
@@ -1283,6 +1460,7 @@ impl AppState {
             }
             HidEvent::HfdMacrosApplied(macros) => {
                 self.busy = None;
+                self.mark_hfd_link_alive();
                 self.he_profile.macros = macros;
                 self.save_current_he_profile();
                 self.notify(
@@ -1297,6 +1475,7 @@ impl AppState {
             HidEvent::HfdFullProfileApplied {
                 profile,
                 failed_sections,
+                error_detail,
             } => {
                 self.busy = None;
                 self.hfd_led_dirty_at = None;
@@ -1304,6 +1483,8 @@ impl AppState {
                 self.set_he_profile(*profile);
                 self.save_current_he_profile();
                 if failed_sections.is_empty() {
+                    self.mark_hfd_link_alive();
+                    self.sync_live_rgb_engine();
                     self.notify(
                         if self.lang == Lang::Ru {
                             format!("Профиль «{}» применён", self.he_profile.name)
@@ -1313,12 +1494,25 @@ impl AppState {
                         false,
                     );
                 } else {
+                    let is_link_err = error_detail
+                        .as_deref()
+                        .is_some_and(|e| e.contains("disconnected") || e.contains("asleep"));
+                    if is_link_err {
+                        self.hfd_24g_disconnected = true;
+                    } else {
+                        self.mark_hfd_link_alive();
+                    }
+                    self.sync_live_rgb_engine();
                     let list = failed_sections.join(", ");
+                    let reason_suffix = error_detail
+                        .as_deref()
+                        .map(|e| format!(" ({e})"))
+                        .unwrap_or_default();
                     self.notify(
                         if self.lang == Lang::Ru {
-                            format!("Профиль применён частично\nНе ответили разделы: {list}")
+                            format!("Профиль применён частично\nНе ответили разделы: {list}{reason_suffix}")
                         } else {
-                            format!("Profile partially applied\nUnacknowledged: {list}")
+                            format!("Profile partially applied\nUnacknowledged: {list}{reason_suffix}")
                         },
                         true,
                     );
@@ -1326,7 +1520,9 @@ impl AppState {
             }
             HidEvent::HfdProfileSwitched(idx) => {
                 self.busy = None;
+                self.mark_hfd_link_alive();
                 self.onboard_profile_idx = idx;
+                self.sync_live_rgb_engine();
                 self.notify(
                     if self.lang == Lang::Ru {
                         format!("Активен слот памяти #{}", idx + 1)
@@ -1350,54 +1546,79 @@ impl AppState {
                 self.hid.send(HidCommand::HfdRefreshAll);
             }
             HidEvent::HfdCalibrationStarted(ver) => {
+                self.mark_hfd_link_alive();
                 self.he_calibration.active = true;
                 self.he_calibration.simulating = false;
                 self.he_sim_requested = false;
                 self.he_calibration.version = ver;
                 self.he_calibration.keys.clear();
                 self.he_cal_poll_at = Some(Instant::now());
+                self.hid.clear_pending_live_rgb();
+                self.sync_live_rgb_engine();
             }
             HidEvent::HfdCalibrationStopped => {
                 self.he_calibration.active = false;
+                self.sync_live_rgb_engine();
             }
             HidEvent::HfdCalibrationV2Samples(samples) => {
+                self.mark_hfd_link_alive();
                 self.he_last_travel_at = Some(Instant::now());
                 for s in samples {
                     self.he_calibration.keys.insert(s.slot, s);
                 }
             }
             HidEvent::HfdSimulationStarted => {
+                self.mark_hfd_link_alive();
                 self.he_calibration.simulating = true;
                 self.he_calibration.active = false;
+                self.he_sim_requested = false;
                 self.he_sim_unsupported = false;
+                self.hid.clear_pending_live_rgb();
+                self.sync_live_rgb_engine();
             }
             HidEvent::HfdSimulationStopped => {
                 self.he_calibration.simulating = false;
                 self.he_sim_requested = false;
+                self.sync_live_rgb_engine();
             }
             HidEvent::HfdSimulationUnavailable => {
                 self.he_calibration.simulating = false;
+                self.he_sim_requested = false;
                 self.he_sim_unsupported = true;
+                self.sync_live_rgb_engine();
             }
             HidEvent::HfdBatteryUpdated {
                 level,
                 charge_status,
             } => {
+                self.mark_hfd_link_alive();
                 self.hfd_device_info.battery_level = level.min(100);
                 if let Some(cs) = charge_status {
                     self.hfd_device_info.charge_status = cs;
                 }
+                self.sync_live_rgb_engine();
             }
             HidEvent::HfdAsync(async_ev) => match async_ev {
                 ak820_proto::hfd_protocol::HfdAsyncEvent::Disconnect24g => {
-                    self.hfd_24g_disconnected = true;
+                    // During an active profile/config transfer the dongle can emit a transient
+                    // 0x55 0xFC 0x04 RF busy notice while a flash sector commits; let the active
+                    // command's retry outcome decide whether the link actually dropped.
+                    if self.busy.is_none() {
+                        self.hfd_24g_disconnected = true;
+                        self.sync_live_rgb_engine();
+                    }
                 }
                 ak820_proto::hfd_protocol::HfdAsyncEvent::Sleep24g => {
                     self.hfd_sleep_label = Some("sleeping");
+                    self.sync_live_rgb_engine();
                 }
                 ak820_proto::hfd_protocol::HfdAsyncEvent::Wake24g => {
                     self.hfd_sleep_label = Some("awake");
                     self.hfd_24g_disconnected = false;
+                    if self.live_rgb_config.enabled {
+                        self.hid.clear_pending_live_rgb();
+                    }
+                    self.sync_live_rgb_engine();
                 }
                 ak820_proto::hfd_protocol::HfdAsyncEvent::FactoryReset => {
                     self.hid.send(HidCommand::HfdRefreshAll);
@@ -1419,8 +1640,10 @@ impl AppState {
                         _ => {}
                     }
                     self.hfd_24g_disconnected = false;
+                    self.sync_live_rgb_engine();
                 }
                 ak820_proto::hfd_protocol::HfdAsyncEvent::TravelReport(sample) => {
+                    self.mark_hfd_link_alive();
                     self.he_last_travel_at = Some(Instant::now());
                     let prev_stroke = self
                         .he_calibration
@@ -1436,6 +1659,10 @@ impl AppState {
             },
             HidEvent::Error { context, message } => {
                 self.busy = None;
+                if context == "cal" {
+                    self.he_calibration.active = false;
+                }
+                self.sync_live_rgb_engine();
                 self.notify(format!("{context}: {message}"), true);
             }
         }
@@ -1479,5 +1706,51 @@ mod tests {
         BoardOverlayScratch::set_str(&mut scratch.badges, 10, "RT");
         assert_eq!(scratch.badges.get(&10).unwrap(), "RT");
         assert_eq!(scratch.badges.get(&10).unwrap().as_ptr(), badge_ptr);
+    }
+
+    #[test]
+    fn hfd_24g_disconnect_recovers_on_successful_events_and_ignores_transient_busy_notice() {
+        let ctx = egui::Context::default();
+        let mut app = AppState::new(&ctx);
+        app.connected = true;
+        app.family = ProtocolFamilyResolved::Hfd;
+
+        // Idle 2.4G disconnect sets the flag.
+        app.handle_hid_event(HidEvent::HfdAsync(
+            ak820_proto::hfd_protocol::HfdAsyncEvent::Disconnect24g,
+        ));
+        assert!(app.hfd_24g_disconnected);
+
+        // Any successful HFD reply clears the sticky disconnect flag.
+        app.handle_hid_event(HidEvent::HfdBatteryUpdated {
+            level: 72,
+            charge_status: Some(0),
+        });
+        assert!(!app.hfd_24g_disconnected);
+
+        // Transient Disconnect24g while a profile upload is busy does not flash the badge.
+        app.busy = Some("load_profile".to_owned());
+        app.handle_hid_event(HidEvent::HfdAsync(
+            ak820_proto::hfd_protocol::HfdAsyncEvent::Disconnect24g,
+        ));
+        assert!(!app.hfd_24g_disconnected);
+
+        // Real link failure in HfdFullProfileApplied sets the flag and clears busy.
+        app.handle_hid_event(HidEvent::HfdFullProfileApplied {
+            profile: Box::new(app.he_profile.clone()),
+            failed_sections: vec!["lighting".to_owned()],
+            error_detail: Some("2.4G keyboard is disconnected or asleep".to_owned()),
+        });
+        assert!(app.busy.is_none());
+        assert!(app.hfd_24g_disconnected);
+
+        // Clean profile apply clears it again.
+        app.handle_hid_event(HidEvent::HfdFullProfileApplied {
+            profile: Box::new(app.he_profile.clone()),
+            failed_sections: Vec::new(),
+            error_detail: None,
+        });
+        assert!(!app.hfd_24g_disconnected);
+        app.hid.request_shutdown();
     }
 }

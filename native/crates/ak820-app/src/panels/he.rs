@@ -71,9 +71,6 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
     }
     scratch.badges.retain(|&k, _| active_badges[k as usize]);
 
-    crate::show_stage_topbar(ui, app, ru);
-    ui.add_space(4.0);
-
     let per_key = app.hfd_per_key_map();
     let sim = app.build_lighting_sim();
     let out = {
@@ -865,6 +862,8 @@ fn set_he_live_monitoring(app: &mut AppState, enabled: bool) {
         app.he_sim_unsupported = false;
         if app.connected {
             app.he_sim_requested = true;
+            app.hid.clear_pending_live_rgb();
+            app.sync_live_rgb_engine();
             app.hid.send(HidCommand::HfdStartSimulation {
                 frame_version: app.hfd_device_info.frame_version,
             });
@@ -880,6 +879,7 @@ fn set_he_live_monitoring(app: &mut AppState, enabled: bool) {
                     frame_version: app.hfd_device_info.frame_version,
                 });
             }
+            app.sync_live_rgb_engine();
         } else {
             app.he_calibration.simulating = false;
         }
@@ -1314,6 +1314,9 @@ fn show_calibration(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_travel:
                     app.he_calibration.simulating = false;
                     app.he_sim_requested = false;
                     if app.connected {
+                        app.hid.clear_pending_live_rgb();
+                        app.he_calibration.active = true;
+                        app.sync_live_rgb_engine();
                         app.hid.send(HidCommand::HfdStartCalibration {
                             frame_version: app.hfd_device_info.frame_version,
                             rt_precision: app.hfd_device_info.rt_precision,
@@ -1365,6 +1368,15 @@ fn show_calibration(ui: &mut egui::Ui, app: &mut AppState, ru: bool, max_travel:
             );
         }
 
+        ui.add_space(6.0);
+        muted_note(
+            ui,
+            if ru {
+                "Калибровка сохраняется напрямую во встроенную флеш-память клавиатуры после нажатия «Остановить калибровку» и не сбрасывается при перезапуске ПК или смене профилей. Повторять её нужно только после замены свитчей или кнопки «Сбросить калибровку» (счётчик N/82 показывает прогресс только текущей сессии)."
+            } else {
+                "Calibration is saved directly into the keyboard's onboard flash when you press \"Stop Calibration\" and persists across PC restarts and profile switches. You only need to recalibrate after swapping switches or clicking \"Clear Calibration\" (the N/82 counter tracks the current session only)."
+            },
+        );
         ui.add_space(10.0);
 
         // Dark Telemetry Block (`.he-telemetry`)

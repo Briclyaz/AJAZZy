@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::PCWSTR;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW,
@@ -21,15 +22,32 @@ use windows::Win32::Devices::HumanInterfaceDevice::{
     HIDP_REPORT_TYPE, HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS, PHIDP_PREPARSED_DATA,
 };
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_IO_PENDING, ERROR_SHARING_VIOLATION,
-    GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0,
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_BAD_COMMAND,
+    ERROR_DEVICE_NOT_CONNECTED, ERROR_DEV_NOT_EXIST, ERROR_FILE_NOT_FOUND, ERROR_GEN_FAILURE,
+    ERROR_INVALID_HANDLE, ERROR_IO_PENDING, ERROR_NOT_READY, ERROR_SHARING_VIOLATION,
+    GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED,
     FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
-use windows::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects, INFINITE};
+use windows::Win32::System::Threading::{
+    CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects, INFINITE,
+};
+
+const WRITE_TIMEOUT_MS: u32 = 1500;
+
+fn is_disconnect_hresult(err: &windows::core::Error) -> bool {
+    let code = err.code();
+    code == ERROR_DEVICE_NOT_CONNECTED.to_hresult()
+        || code == ERROR_GEN_FAILURE.to_hresult()
+        || code == ERROR_INVALID_HANDLE.to_hresult()
+        || code == ERROR_BAD_COMMAND.to_hresult()
+        || code == ERROR_DEV_NOT_EXIST.to_hresult()
+        || code == ERROR_NOT_READY.to_hresult()
+        || code == ERROR_FILE_NOT_FOUND.to_hresult()
+}
 
 #[derive(Debug, Clone)]
 pub struct HidCandidate {
@@ -262,7 +280,7 @@ pub fn enumerate_raw_hid() -> Vec<HidCandidate> {
             continue;
         }
 
-        let mut detail_buf = vec![0u8; req_size as usize];
+        let mut detail_buf = vec![0u32; (req_size as usize).div_ceil(4)];
         let detail_ptr = detail_buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
         unsafe {
             (*detail_ptr).cbSize = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
@@ -283,7 +301,7 @@ pub fn enumerate_raw_hid() -> Vec<HidCandidate> {
         }
 
         let path_offset = std::mem::offset_of!(SP_DEVICE_INTERFACE_DETAIL_DATA_W, DevicePath);
-        let u16_len = (req_size as usize - path_offset) / 2;
+        let u16_len = (req_size as usize).saturating_sub(path_offset) / 2;
         let path_slice =
             unsafe { std::slice::from_raw_parts((*detail_ptr).DevicePath.as_ptr(), u16_len) };
         let nul_pos = path_slice
@@ -371,6 +389,8 @@ pub struct OpenHidHandle {
     handle: HANDLE,
     pub candidate: HidCandidate,
     stop_event: HANDLE,
+    stopped: AtomicBool,
+    disconnected: AtomicBool,
 }
 
 unsafe impl Send for OpenHidHandle {}
@@ -410,10 +430,26 @@ impl OpenHidHandle {
             handle,
             candidate,
             stop_event,
+            stopped: AtomicBool::new(false),
+            disconnected: AtomicBool::new(false),
         })
     }
 
+    pub fn is_dead(&self) -> bool {
+        self.stopped.load(Ordering::Acquire) || self.disconnected.load(Ordering::Acquire)
+    }
+
+    fn mark_disconnected(&self) {
+        self.disconnected.store(true, Ordering::Release);
+        unsafe {
+            let _ = SetEvent(self.stop_event);
+        }
+    }
+
     pub fn write_output_report(&self, report_id: u8, payload: &[u8]) -> Result<Vec<u8>, String> {
+        if self.is_dead() {
+            return Err("Device disconnected".to_string());
+        }
         let target_len = self
             .candidate
             .output_report_byte_len
@@ -427,25 +463,56 @@ impl OpenHidHandle {
             unsafe { CreateEventW(None, true, false, None) }.map_err(|e| e.to_string())?;
         let _ev_guard = HandleGuard(write_event);
 
-        let mut ov = OVERLAPPED {
+        // Allocate OVERLAPPED on the heap and keep both `ov` and `buf` alive until
+        // the kernel IRP has fully completed or been cancelled & drained.
+        let mut ov = Box::new(OVERLAPPED {
             hEvent: write_event,
             ..Default::default()
-        };
-        let mut written = 0u32;
-        let res = unsafe { WriteFile(self.handle, Some(&buf), Some(&mut written), Some(&mut ov)) };
+        });
+        // MSDN: lpNumberOfBytesWritten MUST be NULL for FILE_FLAG_OVERLAPPED handles.
+        let res = unsafe { WriteFile(self.handle, Some(&buf), None, Some(&mut *ov)) };
         if let Err(e) = res {
-            let gle = unsafe { GetLastError() };
-            if gle != ERROR_IO_PENDING {
-                return Err(format!("WriteFile failed ({gle:?}): {e}"));
+            if e.code() != ERROR_IO_PENDING.to_hresult() {
+                if is_disconnect_hresult(&e) {
+                    self.mark_disconnected();
+                }
+                return Err(format!("WriteFile failed: {e}"));
             }
+            let handles = [write_event, self.stop_event];
+            let wait = unsafe { WaitForMultipleObjects(&handles, false, WRITE_TIMEOUT_MS) };
             let mut transferred = 0u32;
-            unsafe { GetOverlappedResult(self.handle, &ov, &mut transferred, true) }
-                .map_err(|e2| format!("WriteFile overlapped wait failed: {e2}"))?;
+            if wait == WAIT_OBJECT_0 {
+                if let Err(e2) =
+                    unsafe { GetOverlappedResult(self.handle, &*ov, &mut transferred, true) }
+                {
+                    if is_disconnect_hresult(&e2) {
+                        self.mark_disconnected();
+                    }
+                    return Err(format!("WriteFile overlapped wait failed: {e2}"));
+                }
+            } else {
+                // Drain the pending IRP before `ov` and `buf` are dropped to avoid kernel
+                // writes to freed stack/heap memory.
+                unsafe {
+                    let _ = CancelIoEx(self.handle, Some(&*ov));
+                    let _ = GetOverlappedResult(self.handle, &*ov, &mut transferred, true);
+                }
+                if self.is_dead() {
+                    return Err("Device disconnected".to_string());
+                }
+                if wait == WAIT_TIMEOUT {
+                    return Err("WriteFile timed out".to_string());
+                }
+                return Err("WriteFile aborted".to_string());
+            }
         }
         Ok(buf[1..].to_vec())
     }
 
     pub fn send_feature_report(&self, report_id: u8, payload: &[u8]) -> Result<Vec<u8>, String> {
+        if self.is_dead() {
+            return Err("Device disconnected".to_string());
+        }
         let target_len = self
             .candidate
             .feature_report_byte_len
@@ -465,6 +532,10 @@ impl OpenHidHandle {
         .as_bool();
         if !ok {
             let gle = unsafe { GetLastError() };
+            let err = windows::core::Error::from(gle);
+            if is_disconnect_hresult(&err) {
+                self.mark_disconnected();
+            }
             return Err(format!("HidD_SetFeature failed ({gle:?})"));
         }
         Ok(buf[1..].to_vec())
@@ -481,59 +552,96 @@ impl OpenHidHandle {
         };
         let _read_ev_guard = HandleGuard(read_event);
         let mut buf = vec![0u8; input_len];
+        let mut ov = Box::new(OVERLAPPED::default());
 
         loop {
+            if self.is_dead() {
+                break;
+            }
             unsafe {
                 let _ = ResetEvent(read_event);
             }
-            let mut ov = OVERLAPPED {
+            *ov = OVERLAPPED {
                 hEvent: read_event,
                 ..Default::default()
             };
-            let mut read_bytes = 0u32;
+            // MSDN: lpNumberOfBytesRead MUST be NULL for FILE_FLAG_OVERLAPPED handles.
             let res = unsafe {
                 ReadFile(
                     self.handle,
                     Some(buf.as_mut_slice()),
-                    Some(&mut read_bytes),
-                    Some(&mut ov),
+                    None,
+                    Some(&mut *ov),
                 )
             };
 
             let got_len = match res {
-                Ok(()) => read_bytes as usize,
+                Ok(()) => {
+                    let mut transferred = 0u32;
+                    match unsafe { GetOverlappedResult(self.handle, &*ov, &mut transferred, true) }
+                    {
+                        Ok(()) => transferred as usize,
+                        Err(e2) => {
+                            if !self.stopped.load(Ordering::Acquire) {
+                                self.mark_disconnected();
+                                on_disconnect(format!("Device read ended ({e2})"));
+                            }
+                            break;
+                        }
+                    }
+                }
                 Err(e) => {
-                    let gle = unsafe { GetLastError() };
-                    if gle != ERROR_IO_PENDING {
-                        on_disconnect(format!("Device disconnected ({e})"));
+                    if e.code() != ERROR_IO_PENDING.to_hresult() {
+                        if !self.stopped.load(Ordering::Acquire) {
+                            self.mark_disconnected();
+                            on_disconnect(format!("Device disconnected ({e})"));
+                        }
                         break;
                     }
                     let handles = [read_event, self.stop_event];
                     let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
                     if wait != WAIT_OBJECT_0 {
+                        // CRITICAL: Cancel and wait for the in-flight ReadFile IRP to finish
+                        // before breaking and dropping `ov` and `buf`, preventing kernel writes
+                        // into freed stack/heap memory (0xC0000005 / StackHash crash).
+                        unsafe {
+                            let _ = CancelIoEx(self.handle, Some(&*ov));
+                            let mut dummy = 0u32;
+                            let _ = GetOverlappedResult(self.handle, &*ov, &mut dummy, true);
+                        }
+                        if !self.stopped.load(Ordering::Acquire)
+                            && self.disconnected.load(Ordering::Acquire)
+                        {
+                            on_disconnect("Device disconnected".to_string());
+                        }
                         break;
                     }
                     let mut transferred = 0u32;
-                    match unsafe { GetOverlappedResult(self.handle, &ov, &mut transferred, false) }
+                    match unsafe { GetOverlappedResult(self.handle, &*ov, &mut transferred, true) }
                     {
                         Ok(()) => transferred as usize,
                         Err(e2) => {
-                            on_disconnect(format!("Device read ended ({e2})"));
+                            if !self.stopped.load(Ordering::Acquire) {
+                                self.mark_disconnected();
+                                on_disconnect(format!("Device read ended ({e2})"));
+                            }
                             break;
                         }
                     }
                 }
             };
 
-            if got_len >= 1 {
+            let end = got_len.min(buf.len());
+            if end >= 1 {
                 let rid = buf[0];
-                let payload = buf[1..got_len].to_vec();
+                let payload = buf[1..end].to_vec();
                 on_input(rid, payload);
             }
         }
     }
 
     pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
         unsafe {
             let _ = SetEvent(self.stop_event);
             let _ = CancelIoEx(self.handle, None);

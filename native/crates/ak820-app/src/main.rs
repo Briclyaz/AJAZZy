@@ -4,12 +4,14 @@ mod app_state;
 mod board_render;
 mod color_picker;
 mod icons;
+mod live_rgb;
 mod panels;
+mod raw_input;
 mod splash;
 mod theme;
 mod updater;
 
-pub const APP_VERSION: &str = "v0.4 RELEASE";
+pub const APP_VERSION: &str = "v0.5 RELEASE";
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
@@ -35,9 +37,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_PAINT, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 
-use ak820_proto::i18n::{translate_hfd_mode_name, Lang};
-use ak820_proto::protocol::{mode_name, POLLING_RATES};
-use ak820_proto::types::{ConnectType, DemoModel, ProtocolFamilyResolved, TabId};
+use ak820_proto::i18n::Lang;
+use ak820_proto::protocol::POLLING_RATES;
+use ak820_proto::types::{ConnectType, DemoModel, TabId};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Frame, Margin, Pos2, Rect, Sense, Stroke, Vec2,
     ViewportCommand,
@@ -50,7 +52,7 @@ use board_render::{show_board, BoardRenderState, BoardVisualModel};
 use icons::{draw_icon, draw_mini_keyboard, ui_icon, Icon};
 use theme::{
     btn, card_frame, font_semibold, ground, icon_square_button, install_fonts_and_style,
-    lerp_color, line_2, palette, panel_shadow, pill_badge_icon, primary_button, sliding_segmented,
+    lerp_color, line_2, palette, panel_shadow, primary_button, sliding_segmented,
     subtle_card_frame, text_bold, text_semibold, BtnKind,
 };
 
@@ -557,12 +559,13 @@ impl AjazzyApp {
         self._tray = None;
         self.state.thock.set_suspended(true);
         self.save_on_exit_once();
+        self.state.restore_hardware_led_for_exit();
         self.state.hid.request_shutdown();
         if !self.quit_dispatched {
             self.quit_dispatched = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
             std::thread::spawn(|| {
-                std::thread::sleep(Duration::from_millis(40));
+                std::thread::sleep(Duration::from_millis(80));
                 unsafe {
                     let _ = TerminateProcess(GetCurrentProcess(), 0);
                 }
@@ -621,7 +624,7 @@ fn setup_tray(
     let fq = force_quit;
     let hidden_menu = tray_hidden;
     let hwnd_menu = hwnd_atom;
-    let hid_menu = hid;
+    let hid_menu = Arc::new(hid);
     MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
         if ev.id == id_show {
             let _ = tx_menu.send(TrayAction::Show);
@@ -631,15 +634,18 @@ fn setup_tray(
             if let Some(hwnd) = ensure_hwnd(&hwnd_menu) {
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_HIDE);
+                    // Wake hidden window so begin_fast_quit restores firmware LED & saves state cleanly
+                    let _ = PostMessageW(hwnd, WM_PAINT, WPARAM(0), LPARAM(0));
                 }
             }
             let _ = tx_menu.send(TrayAction::Quit);
-            hid_menu();
             ctx_menu.send_viewport_cmd(ViewportCommand::Close);
             ctx_menu.request_repaint();
             // Ensure instant visual hide and deterministic process termination even if hidden.
-            std::thread::spawn(|| {
-                std::thread::sleep(Duration::from_millis(40));
+            let hid_fallback = Arc::clone(&hid_menu);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(220));
+                hid_fallback();
                 unsafe {
                     let _ = TerminateProcess(GetCurrentProcess(), 0);
                 }
@@ -854,6 +860,7 @@ impl eframe::App for AjazzyApp {
         self._tray = None;
         self.state.thock.set_suspended(true);
         self.save_on_exit_once();
+        self.state.restore_hardware_led_for_exit();
         self.state.hid.request_shutdown();
     }
 }
@@ -1020,20 +1027,39 @@ fn compact_device_pill(
     text_color: Color32,
     border: Color32,
 ) {
-    Frame::NONE
-        .fill(fill)
-        .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(99))
-        .inner_margin(Margin::symmetric(7, 3))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if let Some(ic) = icon {
-                    ui_icon(ui, ic, 12.0, text_color);
-                }
-                ui.label(text_semibold(text, 11.5).color(text_color));
-            });
-        });
+    let font = font_semibold(11.5);
+    let max_w = ui.max_rect().width().max(40.0);
+    let pad_x = 7.0;
+    let icon_w = if icon.is_some() { 12.0 + 4.0 } else { 0.0 };
+    let max_text_w = (max_w - pad_x * 2.0 - icon_w).max(16.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, text_color);
+    job.wrap.max_width = max_text_w;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = ui.painter().layout_job(job);
+    let desired = Vec2::new(
+        (galley.size().x + icon_w + pad_x * 2.0).min(max_w),
+        (galley.size().y + 6.0).max(20.0),
+    );
+
+    let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(99), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(99),
+        Stroke::new(1.0_f32, border),
+        egui::StrokeKind::Inside,
+    );
+
+    let mut x = rect.left() + pad_x;
+    if let Some(ic) = icon {
+        let ic_rect = Rect::from_center_size(Pos2::new(x + 6.0, rect.center().y), Vec2::splat(12.0));
+        draw_icon(painter, ic_rect, ic, text_color);
+        x += 16.0;
+    }
+    let text_pos = Pos2::new(x, rect.center().y - galley.size().y * 0.5);
+    painter.with_clip_rect(rect.shrink(1.0)).galley(text_pos, galley, text_color);
 }
 
 fn show_sidebar(ctx: &egui::Context, app: &mut AppState) {
@@ -1045,8 +1071,7 @@ fn show_sidebar(ctx: &egui::Context, app: &mut AppState) {
     let p = palette();
     egui::SidePanel::left("sidebar")
         .resizable(false)
-        .default_width(sidebar_w)
-        .width_range(sidebar_w..=sidebar_w)
+        .exact_width(sidebar_w)
         .show_separator_line(false)
         .frame(
             Frame::NONE
@@ -1233,16 +1258,19 @@ fn show_sidebar(ctx: &egui::Context, app: &mut AppState) {
             let nav_max_h = (ui.available_height() - if app.demo_mode { 44.0 } else { 8.0 }).max(80.0);
             egui::ScrollArea::vertical()
                 .id_salt("sidebar_nav_scroll")
+                .max_width(inner_w)
                 .max_height(nav_max_h)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    ui.set_width(inner_w);
+                    ui.set_max_width(inner_w);
                     for (tab_id, ic, lbl) in main_nav {
-                        sidebar_nav_button(ui, app, tab_id, ic, lbl, active_workspace);
+                        sidebar_nav_button(ui, app, tab_id, ic, lbl, active_workspace, inner_w);
                     }
 
                     // .nav__sep
                     ui.add_space(8.0);
-                    let sep_r = ui.allocate_exact_size(Vec2::new((ui.available_width() - 16.0).max(40.0), 1.0), Sense::hover()).0;
+                    let sep_r = ui.allocate_exact_size(Vec2::new((ui.available_width().min(inner_w) - 16.0).max(40.0), 1.0), Sense::hover()).0;
                     ui.painter().line_segment([sep_r.left_center(), sep_r.right_center()], Stroke::new(1.0_f32, p.line));
                     ui.add_space(8.0);
 
@@ -1255,7 +1283,7 @@ fn show_sidebar(ctx: &egui::Context, app: &mut AppState) {
                         } else {
                             "Packet Capture".to_owned()
                         };
-                        sidebar_nav_button(ui, app, TabId::Capture, Icon::Activity, &cap_lbl, active_workspace);
+                        sidebar_nav_button(ui, app, TabId::Capture, Icon::Activity, &cap_lbl, active_workspace, inner_w);
                     }
                     sidebar_nav_button(
                         ui,
@@ -1264,6 +1292,7 @@ fn show_sidebar(ctx: &egui::Context, app: &mut AppState) {
                         Icon::Settings,
                         if ru { "Настройки" } else { "Settings" },
                         active_workspace,
+                        inner_w,
                     );
                 });
 
@@ -1295,9 +1324,10 @@ fn sidebar_nav_button(
     icon: Icon,
     label: &str,
     enabled: bool,
+    max_width: f32,
 ) {
     let active = enabled && app.tab == tab_id;
-    let width = ui.available_width();
+    let width = ui.available_width().min(max_width);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 38.0), if enabled { Sense::click() } else { Sense::hover() });
     if resp.hovered() && enabled {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1366,17 +1396,19 @@ fn sidebar_nav_button(
         icon,
         icon_col,
     );
-    painter.text(
-        Pos2::new(draw_r.left() + 35.0, draw_r.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        if active {
-            font_semibold(14.0)
-        } else {
-            egui::FontId::proportional(14.0)
-        },
-        text_col,
-    );
+    let font = if active {
+        font_semibold(14.0)
+    } else {
+        egui::FontId::proportional(14.0)
+    };
+    let text_max_w = (draw_r.width() - 44.0).max(40.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), font, text_col);
+    job.wrap.max_width = text_max_w;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = painter.layout_job(job);
+    let text_pos = Pos2::new(draw_r.left() + 35.0, draw_r.center().y - galley.size().y * 0.5);
+    painter.with_clip_rect(draw_r.shrink2(Vec2::new(2.0, 0.0))).galley(text_pos, galley, text_col);
 
     if enabled && resp.clicked() {
         app.set_tab(tab_id);
@@ -1689,101 +1721,6 @@ fn show_connect_screen(ui: &mut egui::Ui, app: &mut AppState) {
     });
 }
 
-/// Shared `.topbar` stage header rendered directly above interactive BoardRender panels.
-pub fn show_stage_topbar(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
-    let p = palette();
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::splat(6.0);
-        if app.connected {
-            pill_badge_icon(
-                ui,
-                Some(Icon::CircleCheck),
-                if ru { "Подключено" } else { "Connected" },
-                p.ok_bg,
-                p.ok,
-                p.ok_border,
-            );
-        } else {
-            pill_badge_icon(
-                ui,
-                Some(Icon::Play),
-                if ru { "Демо-режим" } else { "Demo Mode" },
-                p.mustard_2,
-                p.mustard_ink,
-                p.mustard,
-            );
-        }
-
-        let fam_lbl = match app.family {
-            ProtocolFamilyResolved::Hfd => "HFD / MAX HE",
-            ProtocolFamilyResolved::Evision => "EVision",
-            ProtocolFamilyResolved::Sonix => "Sonix",
-        };
-        pill_badge_icon(ui, None, fam_lbl, p.surface, p.ink_2, p.line);
-
-        if app.is_hfd() {
-            let l = &app.he_profile.lighting;
-            let mode_txt = translate_hfd_mode_name(app.lang, l.mode, None);
-            let hex = format!("#{:02X}{:02X}{:02X}", l.red, l.green, l.blue);
-            pill_badge_icon(ui, Some(Icon::Lightbulb), &format!("{mode_txt} · {hex}"), p.surface, p.ink_2, p.line);
-            let hz = ak820_proto::hfd_protocol::hfd_report_rate_to_hz(app.he_profile.game_mode.report_rate);
-            pill_badge_icon(ui, None, &format!("{hz} Hz"), p.surface, p.ink_2, p.line);
-        } else {
-            let l = &app.ev_lighting;
-            let mode_txt = mode_name(l.mode, &app.settings.modes);
-            let hex = format!("#{:02X}{:02X}{:02X}", l.r, l.g, l.b);
-            pill_badge_icon(ui, Some(Icon::Lightbulb), &format!("{mode_txt} · {hex}"), p.surface, p.ink_2, p.line);
-        }
-
-        let snd_lbl = if ru {
-            if app.key_sound { "Звук клавиш: Вкл" } else { "Звук клавиш" }
-        } else if app.key_sound {
-            "Key sound: On"
-        } else {
-            "Key sound"
-        };
-        let fill = if app.key_sound { p.mustard_2 } else { p.surface };
-        let border = if app.key_sound { p.mustard_tile_border } else { p.line };
-        let col = if app.key_sound { p.mustard_ink } else { p.ink_2 };
-        let font = font_semibold(12.0);
-        let galley = ui.painter().layout_no_wrap(snd_lbl.to_owned(), font.clone(), col);
-        let desired = Vec2::new(galley.size().x + 42.0, 26.0);
-        let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        ui.painter().rect_filled(rect, CornerRadius::same(99), fill);
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(99),
-            Stroke::new(1.0_f32, border),
-            egui::StrokeKind::Inside,
-        );
-        let ic_rect = Rect::from_center_size(Pos2::new(rect.left() + 15.0, rect.center().y), Vec2::splat(13.5));
-        draw_icon(
-            ui.painter(),
-            ic_rect,
-            if app.key_sound { Icon::VolumeOn } else { Icon::VolumeOff },
-            col,
-        );
-        ui.painter().text(
-            Pos2::new(rect.left() + 27.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            snd_lbl,
-            font.clone(),
-            col,
-        );
-        if resp.clicked() {
-            app.set_key_sound(!app.key_sound);
-            if app.key_sound {
-                app.thock.play_thock();
-            }
-            app.save_prefs();
-        }
-    });
-    ui.add_space(6.0);
-}
-
 fn show_toasts(ctx: &egui::Context, app: &mut AppState) {
     if app.toasts.is_empty() {
         return;
@@ -1924,4 +1861,71 @@ fn main() {
         options,
         Box::new(|cc| Ok(Box::new(AjazzyApp::new(cc)))),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ak820_proto::types::DeviceInfo;
+
+    #[test]
+    fn sidebar_pills_wrap_and_never_overflow_sidebar_width() {
+        let ctx = egui::Context::default();
+        install_fonts_and_style(&ctx);
+        let mut app = AppState::new(&ctx);
+        app.connected = true;
+        app.family = ak820_proto::types::ProtocolFamilyResolved::Hfd;
+        app.device_info = Some(DeviceInfo {
+            vendor_id: 0x3151,
+            product_id: 0x5032,
+            product_name: "AJAZZ AK820MAX ULTRA HE WIRELESS".to_owned(),
+            usage_page: Some(0xFF13),
+            usage: Some(0x0001),
+            feature_report_ids: Vec::new(),
+            output_report_ids: Vec::new(),
+            collections_count: Some(1),
+            matched_vendor_interface: Some(true),
+            packet_size: Some(64),
+            connect_type: Some(ConnectType::Dongle24g),
+        });
+        app.hfd_device_info.battery_level = 1;
+        app.hfd_sleep_label = Some("sleeping");
+        app.hfd_24g_disconnected = true;
+        app.settings.enable_capture = true;
+
+        for (screen_w, lang) in [
+            (1000.0_f32, Lang::En),
+            (1000.0_f32, Lang::Ru),
+            (1400.0_f32, Lang::En),
+            (1400.0_f32, Lang::Ru),
+        ] {
+            app.lang = lang;
+            let expected_w = (screen_w * 0.215).clamp(256.0, 276.0);
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(screen_w, 800.0))),
+                ..Default::default()
+            };
+            let mut panel_rect = Rect::NOTHING;
+            let output = ctx.run(raw, |ctx| {
+                show_sidebar(ctx, &mut app);
+                panel_rect = ctx.memory(|m| {
+                    m.area_rect(egui::Id::new("sidebar"))
+                        .unwrap_or(Rect::NOTHING)
+                });
+            });
+            assert!(
+                panel_rect.width() <= expected_w + 1.0,
+                "sidebar overflowed horizontally for screen_w={screen_w}, lang={lang:?}: rect={panel_rect:?}, expected_w={expected_w}"
+            );
+            for clipped in &output.shapes {
+                let bounds = clipped.shape.visual_bounding_rect();
+                if bounds.is_finite() && bounds.width() > 0.0 {
+                    assert!(
+                        bounds.right() <= expected_w + 1.0,
+                        "sidebar painted shape overflowed horizontally for screen_w={screen_w}, lang={lang:?}: bounds={bounds:?}, expected_w={expected_w}"
+                    );
+                }
+            }
+        }
+    }
 }

@@ -180,6 +180,19 @@ pub fn show(ui: &mut egui::Ui, app: &mut AppState) {
                 settings_dirty = true;
             }
             ui.separator();
+            let mut ks = app.key_sound;
+            if labeled_toggle(
+                ui,
+                &mut ks,
+                if ru { "Звук нажатия клавиш (Thock)" } else { "Key press sound (Thock)" },
+            ) {
+                app.set_key_sound(ks);
+                if ks {
+                    app.thock.play_thock();
+                }
+                settings_dirty = true;
+            }
+            ui.separator();
             if labeled_toggle(
                 ui,
                 &mut app.settings.show_all_devices,

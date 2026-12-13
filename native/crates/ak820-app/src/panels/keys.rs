@@ -132,9 +132,6 @@ fn show_hfd_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     scratch.sub_labels.retain(|&k, _| active_subs[k as usize]);
     scratch.badges.retain(|&k, _| active_badges[k as usize]);
 
-    crate::show_stage_topbar(ui, app, ru);
-    ui.add_space(4.0);
-
     let per_key = app.hfd_per_key_map();
     let sim = app.build_lighting_sim();
     let clicked = {
@@ -764,9 +761,6 @@ fn show_legacy_keys(ui: &mut egui::Ui, app: &mut AppState, ru: bool) {
     }
     scratch.sub_labels.retain(|&k, _| active_subs[k as usize]);
     scratch.badges.retain(|&k, _| active_badges[k as usize]);
-
-    crate::show_stage_topbar(ui, app, ru);
-    ui.add_space(4.0);
 
     let sim = app.build_lighting_sim();
     let pk = app.ev_per_key_map();
