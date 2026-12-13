@@ -488,6 +488,321 @@ pub struct HfdCalibrationState {
     pub keys: BTreeMap<u8, HfdTravelSample>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveRgbEffectId {
+    // Audio visualizers (4)
+    #[default]
+    AudioSpectrumBars,
+    AudioBassPulse,
+    AudioWave,
+    AudioParty,
+    // Generative 2D (6)
+    Plasma,
+    PerlinGradient,
+    MatrixRain,
+    Fire,
+    Pinwheel,
+    Raindrops,
+    // Reactive typing (3)
+    TypingHeatmap,
+    ReactiveRipples,
+    SplashCross,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveRgbCategory {
+    Audio,
+    Generative,
+    Reactive,
+}
+
+impl LiveRgbEffectId {
+    pub const ALL: &'static [Self] = &[
+        Self::AudioSpectrumBars,
+        Self::AudioBassPulse,
+        Self::AudioWave,
+        Self::AudioParty,
+        Self::Plasma,
+        Self::PerlinGradient,
+        Self::MatrixRain,
+        Self::Fire,
+        Self::Pinwheel,
+        Self::Raindrops,
+        Self::TypingHeatmap,
+        Self::ReactiveRipples,
+        Self::SplashCross,
+    ];
+
+    pub const fn category(self) -> LiveRgbCategory {
+        match self {
+            Self::AudioSpectrumBars
+            | Self::AudioBassPulse
+            | Self::AudioWave
+            | Self::AudioParty => LiveRgbCategory::Audio,
+            Self::Plasma
+            | Self::PerlinGradient
+            | Self::MatrixRain
+            | Self::Fire
+            | Self::Pinwheel
+            | Self::Raindrops => LiveRgbCategory::Generative,
+            Self::TypingHeatmap | Self::ReactiveRipples | Self::SplashCross => {
+                LiveRgbCategory::Reactive
+            }
+        }
+    }
+
+    pub const fn uses_audio(self) -> bool {
+        matches!(self.category(), LiveRgbCategory::Audio)
+    }
+
+    pub const fn uses_raw_input(self) -> bool {
+        matches!(self.category(), LiveRgbCategory::Reactive)
+    }
+
+    pub const fn name(self, ru: bool) -> &'static str {
+        match (self, ru) {
+            (Self::AudioSpectrumBars, true) => "Эквалайзер",
+            (Self::AudioSpectrumBars, false) => "Spectrum Bars",
+            (Self::AudioBassPulse, true) => "Пульс басов",
+            (Self::AudioBassPulse, false) => "Bass Pulse",
+            (Self::AudioWave, true) => "Аудиоволна",
+            (Self::AudioWave, false) => "Audio Wave",
+            (Self::AudioParty, true) => "Цветомузыка",
+            (Self::AudioParty, false) => "Audio Party",
+            (Self::Plasma, true) => "Плазма",
+            (Self::Plasma, false) => "Plasma",
+            (Self::PerlinGradient, true) => "Шум Перлина",
+            (Self::PerlinGradient, false) => "Perlin Noise",
+            (Self::MatrixRain, true) => "Матрица",
+            (Self::MatrixRain, false) => "Matrix Rain",
+            (Self::Fire, true) => "Огонь",
+            (Self::Fire, false) => "Fire",
+            (Self::Pinwheel, true) => "Спираль",
+            (Self::Pinwheel, false) => "Pinwheel",
+            (Self::Raindrops, true) => "Капли",
+            (Self::Raindrops, false) => "Raindrops",
+            (Self::TypingHeatmap, true) => "Тепловая карта",
+            (Self::TypingHeatmap, false) => "Typing Heatmap",
+            (Self::ReactiveRipples, true) => "Реакт. круги",
+            (Self::ReactiveRipples, false) => "Ripples",
+            (Self::SplashCross, true) => "Ударная волна",
+            (Self::SplashCross, false) => "Splash Cross",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LivePaletteId {
+    #[default]
+    Rainbow,
+    Synthwave,
+    Fire,
+    Ocean,
+    Matrix,
+    Sunset,
+    Aurora,
+    CustomGradient,
+}
+
+impl LivePaletteId {
+    pub const ALL: &'static [Self] = &[
+        Self::Rainbow,
+        Self::Synthwave,
+        Self::Fire,
+        Self::Ocean,
+        Self::Matrix,
+        Self::Sunset,
+        Self::Aurora,
+        Self::CustomGradient,
+    ];
+
+    pub const fn name(self, ru: bool) -> &'static str {
+        match (self, ru) {
+            (Self::Rainbow, true) => "Радуга",
+            (Self::Rainbow, false) => "Rainbow",
+            (Self::Synthwave, true) => "Киберпанк",
+            (Self::Synthwave, false) => "Synthwave",
+            (Self::Fire, true) => "Огонь",
+            (Self::Fire, false) => "Fire",
+            (Self::Ocean, true) => "Океан",
+            (Self::Ocean, false) => "Ocean",
+            (Self::Matrix, true) => "Матрица",
+            (Self::Matrix, false) => "Matrix",
+            (Self::Sunset, true) => "Закат",
+            (Self::Sunset, false) => "Sunset",
+            (Self::Aurora, true) => "Аврора",
+            (Self::Aurora, false) => "Aurora",
+            (Self::CustomGradient, true) => "Свой градиент",
+            (Self::CustomGradient, false) => "Custom",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveFpsCap {
+    #[default]
+    Auto,
+    Fps10,
+    Fps15,
+    Fps20,
+    Fps30,
+}
+
+impl LiveFpsCap {
+    pub const ALL: &'static [Self] = &[
+        Self::Auto,
+        Self::Fps10,
+        Self::Fps15,
+        Self::Fps20,
+        Self::Fps30,
+    ];
+
+    pub const fn resolved_fps(self, is_24g: bool) -> u32 {
+        match self {
+            Self::Auto => {
+                if is_24g {
+                    15
+                } else {
+                    30
+                }
+            }
+            Self::Fps10 => 10,
+            Self::Fps15 => 15,
+            Self::Fps20 => 20,
+            Self::Fps30 => 30,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveEffectParams {
+    pub palette: LivePaletteId,
+    pub primary: [u8; 3],
+    pub secondary: [u8; 3],
+    pub brightness: f32,
+    pub speed: f32,
+    pub sensitivity: f32,
+    pub smoothing: f32,
+    pub decay: f32,
+}
+
+impl LiveEffectParams {
+    pub fn default_for(effect: LiveRgbEffectId) -> Self {
+        let (palette, primary, secondary, speed, sensitivity, smoothing, decay) = match effect {
+            LiveRgbEffectId::AudioSpectrumBars => {
+                (LivePaletteId::Synthwave, [0x00, 0xE5, 0xFF], [0xFF, 0x2A, 0x85], 1.0, 1.35, 0.55, 0.5)
+            }
+            LiveRgbEffectId::AudioBassPulse => {
+                (LivePaletteId::Fire, [0xFF, 0x3B, 0x1F], [0xFF, 0xC8, 0x24], 1.0, 1.4, 0.5, 0.5)
+            }
+            LiveRgbEffectId::AudioWave => {
+                (LivePaletteId::Ocean, [0x00, 0xB4, 0xFF], [0x8A, 0x2B, 0xE2], 1.1, 1.3, 0.45, 0.5)
+            }
+            LiveRgbEffectId::AudioParty => {
+                (LivePaletteId::Rainbow, [0xFF, 0x3D, 0x9A], [0x00, 0xFF, 0xC8], 1.0, 1.4, 0.45, 0.5)
+            }
+            LiveRgbEffectId::Plasma => {
+                (LivePaletteId::Synthwave, [0x9D, 0x3D, 0xFF], [0x00, 0xE5, 0xFF], 1.0, 1.0, 0.5, 0.5)
+            }
+            LiveRgbEffectId::PerlinGradient => {
+                (LivePaletteId::Aurora, [0x14, 0xF1, 0x95], [0x6E, 0x3A, 0xFF], 0.85, 1.0, 0.5, 0.5)
+            }
+            LiveRgbEffectId::MatrixRain => {
+                (LivePaletteId::Matrix, [0x00, 0xFF, 0x66], [0x00, 0x55, 0x22], 1.1, 1.0, 0.5, 0.5)
+            }
+            LiveRgbEffectId::Fire => {
+                (LivePaletteId::Fire, [0xFF, 0x45, 0x00], [0xFF, 0xD2, 0x33], 1.15, 1.0, 0.5, 0.5)
+            }
+            LiveRgbEffectId::Pinwheel => {
+                (LivePaletteId::Rainbow, [0xFF, 0x7A, 0x00], [0x00, 0xC8, 0xFF], 1.0, 1.0, 0.5, 0.5)
+            }
+            LiveRgbEffectId::Raindrops => {
+                (LivePaletteId::Sunset, [0xFF, 0x5E, 0x62], [0xFF, 0x99, 0x66], 1.0, 1.0, 0.5, 0.5)
+            }
+            LiveRgbEffectId::TypingHeatmap => {
+                (LivePaletteId::Fire, [0x24, 0x6B, 0xFF], [0xFF, 0x2E, 0x00], 1.0, 1.0, 0.5, 0.35)
+            }
+            LiveRgbEffectId::ReactiveRipples => {
+                (LivePaletteId::Ocean, [0x00, 0xE5, 0xFF], [0x9D, 0x3D, 0xFF], 1.15, 1.0, 0.5, 0.55)
+            }
+            LiveRgbEffectId::SplashCross => {
+                (LivePaletteId::Synthwave, [0xFF, 0x2A, 0x85], [0x00, 0xE5, 0xFF], 1.2, 1.0, 0.5, 0.6)
+            }
+        };
+        Self {
+            palette,
+            primary,
+            secondary,
+            brightness: 1.0,
+            speed,
+            sensitivity,
+            smoothing,
+            decay,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveRgbProfileSnap {
+    pub enabled: bool,
+    pub active_effect: LiveRgbEffectId,
+    pub params: LiveEffectParams,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveRgbConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub active_effect: LiveRgbEffectId,
+    #[serde(default)]
+    pub fps_cap: LiveFpsCap,
+    #[serde(default = "default_true_live")]
+    pub pause_on_low_battery: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_device_id: Option<String>,
+    #[serde(default)]
+    pub per_effect: BTreeMap<LiveRgbEffectId, LiveEffectParams>,
+}
+
+fn default_true_live() -> bool {
+    true
+}
+
+impl Default for LiveRgbConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            active_effect: LiveRgbEffectId::AudioSpectrumBars,
+            fps_cap: LiveFpsCap::Auto,
+            pause_on_low_battery: true,
+            audio_device_id: None,
+            per_effect: BTreeMap::new(),
+        }
+    }
+}
+
+impl LiveRgbConfig {
+    pub fn params_for(&self, effect: LiveRgbEffectId) -> LiveEffectParams {
+        self.per_effect
+            .get(&effect)
+            .cloned()
+            .unwrap_or_else(|| LiveEffectParams::default_for(effect))
+    }
+
+    pub fn params_mut(&mut self, effect: LiveRgbEffectId) -> &mut LiveEffectParams {
+        self.per_effect
+            .entry(effect)
+            .or_insert_with(|| LiveEffectParams::default_for(effect))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeProfile {
@@ -507,6 +822,8 @@ pub struct HeProfile {
     pub dks: Vec<HfdDksEntry>,
     pub macros: Vec<HfdMacro>,
     pub game_mode: HfdGameMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_rgb: Option<LiveRgbProfileSnap>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<u64>,
 }

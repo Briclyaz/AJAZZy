@@ -7,7 +7,8 @@ use crate::protocol::{
     VID_DEFAULT,
 };
 use crate::types::{
-    DemoModel, HeProfile, Profile, ProtocolFamily, ReportIdMode, Settings,
+    DemoModel, HeProfile, LiveRgbConfig, LiveRgbProfileSnap, Profile, ProtocolFamily, ReportIdMode,
+    Settings,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -131,6 +132,11 @@ pub fn clean_he_profiles(data: &Value) -> Vec<HeProfile> {
             }
             if let Some(fkm) = r.get("fnKeymap") {
                 normalized.fn_keymap = clean_hfd_keymap_value(fkm);
+            }
+            if let Some(live_val) = r.get("liveRgb") {
+                if let Ok(snap) = serde_json::from_value::<LiveRgbProfileSnap>(live_val.clone()) {
+                    normalized.live_rgb = Some(snap);
+                }
             }
             if let Some(ts) = r.get("updatedAt").and_then(Value::as_u64) {
                 normalized.updated_at = Some(ts);
@@ -440,6 +446,16 @@ impl PortableStore {
         self.write_json("prefs.json", prefs);
     }
 
+    pub fn load_live_rgb(&self) -> LiveRgbConfig {
+        self.read_json("live_rgb.json")
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_live_rgb(&self, cfg: &LiveRgbConfig) {
+        self.write_json("live_rgb.json", cfg);
+    }
+
     pub fn reset_all(&self) {
         for name in [
             "settings.json",
@@ -448,6 +464,7 @@ impl PortableStore {
             "he_profiles.json",
             "he_active.txt",
             "prefs.json",
+            "live_rgb.json",
         ] {
             let _ = fs::remove_file(self.root.join(name));
         }

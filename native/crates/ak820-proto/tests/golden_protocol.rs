@@ -609,3 +609,83 @@ fn hfd_protocol_routing_chunking_codecs_and_roundtrips() {
         }
     }
 }
+
+#[test]
+fn hfd_live_rgb_stream_packets_match_usb_and_24g_wire_formats() {
+    let sample: Vec<(u8, [u8; 3])> = (0..82u8)
+        .map(|i| (i, [i.wrapping_mul(3), 128, 255u8.saturating_sub(i)]))
+        .collect();
+
+    // USB 64B -> 0x32 GET_LED_DATA, 82*4 = 328B -> ceil(328/56) = 6 packets
+    let usb = build_hfd_live_rgb_stream_packets(&sample, ConnectType::Usb, 64, 0, 0);
+    assert_eq!(usb.len(), 6);
+    assert_eq!(usb[0][0], HFD_MAGIC_OUT);
+    assert_eq!(usb[0][1], hfd_cmd::GET_LED_DATA);
+    assert_eq!(usb[0][2], 56);
+    assert_eq!(usb[0][6], 0);
+    assert_eq!(usb[5][6], 1); // last packet flag
+    assert_eq!(&usb[0][8..12], &[0, 0, 128, 255]);
+
+    // 2.4G 32B -> 0x35 SET_MUSIC_DATA, 4B custom header + 28B RGB565 chunks -> ceil(164/28) = 6 packets
+    let g24_32 = build_hfd_live_rgb_stream_packets(&sample, ConnectType::Dongle24g, 32, 0, 0);
+    assert_eq!(g24_32.len(), 6);
+    assert_eq!(g24_32[0].len(), 32);
+    assert_eq!(&g24_32[0][0..4], &[HFD_MAGIC_OUT, hfd_cmd::SET_MUSIC_DATA, 0, 0]);
+    assert_eq!(&g24_32[5][0..4], &[HFD_MAGIC_OUT, hfd_cmd::SET_MUSIC_DATA, 5, 0]);
+    assert_eq!(&g24_32[0][4..6], &pack_rgb565_be(0, 128, 255));
+
+    // 2.4G 64B lightingVersion=1 -> 0x3C SET_MUSIC_DATA_24G_64_BYTE -> ceil(164/56) = 3 packets
+    let g24_64 = build_hfd_live_rgb_stream_packets(&sample, ConnectType::Dongle24g, 64, 1, 0);
+    assert_eq!(g24_64.len(), 3);
+    assert_eq!(g24_64[0][1], hfd_cmd::SET_MUSIC_DATA_24G_64_BYTE);
+    assert_eq!(g24_64[0][6], 0);
+    assert_eq!(g24_64[2][6], 1);
+    assert_eq!(&g24_64[0][8..10], &pack_rgb565_be(0, 128, 255));
+}
+
+#[test]
+fn hfd_live_custom_delta_packets_skip_empty_and_unchanged_chunks_without_flash_flag() {
+    use ak820_proto::ak820max_layout::AK820MAX_KEY_LAYOUT;
+    let frame1: Vec<(u8, [u8; 3])> = AK820MAX_KEY_LAYOUT
+        .iter()
+        .map(|k| (k.value, [10, 80, 200]))
+        .collect();
+    let (buf1, active) = encode_hfd_live_custom_buffer(&frame1);
+
+    // Full keyframe on 2.4G 32B: skips empty chunks (18 of 22), all have lastFlag=0 (RAM only)
+    let init32 = build_hfd_live_custom_delta_packets(&buf1, &active, None, 32, 3);
+    assert_eq!(init32.len(), 18);
+    assert!(init32.iter().all(|(_, _, p)| p[0] == HFD_MAGIC_OUT
+        && p[1] == hfd_cmd::SET_CUSTOM_LED_DATA
+        && p[6] == 0));
+
+    // Full keyframe on USB 64B: 8 non-empty chunks of 10 (chunks 8..9 cover empty slots 112..127)
+    let init64 = build_hfd_live_custom_delta_packets(&buf1, &active, None, 64, 1);
+    assert_eq!(init64.len(), 8);
+    assert!(init64.iter().all(|(_, _, p)| p[6] == 0));
+
+    // Identical frame -> 0 packets
+    let same = build_hfd_live_custom_delta_packets(&buf1, &active, Some(&buf1), 32, 3);
+    assert!(same.is_empty());
+
+    // Tiny delta within tolerance (<=3) -> 0 packets
+    let mut frame_tiny = frame1.clone();
+    frame_tiny[0].1 = [12, 82, 198];
+    let (buf_tiny, _) = encode_hfd_live_custom_buffer(&frame_tiny);
+    assert!(build_hfd_live_custom_delta_packets(&buf_tiny, &active, Some(&buf1), 32, 3).is_empty());
+
+    // Single key changed significantly (slot 34 = W) -> exactly 1 delta packet at its chunk
+    let mut frame_one = frame1.clone();
+    for (slot, rgb) in &mut frame_one {
+        if *slot == 34 {
+            *rgb = [255, 0, 0];
+        }
+    }
+    let (buf_one, _) = encode_hfd_live_custom_buffer(&frame_one);
+    let delta = build_hfd_live_custom_delta_packets(&buf_one, &active, Some(&buf1), 32, 3);
+    assert_eq!(delta.len(), 1);
+    let (off, end, pkt) = &delta[0];
+    assert!(*off <= 34 * 4 && 34 * 4 < *end);
+    assert_eq!(pkt[1], hfd_cmd::SET_CUSTOM_LED_DATA);
+    assert_eq!(pkt[6], 0);
+}

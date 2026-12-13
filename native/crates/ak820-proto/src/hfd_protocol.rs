@@ -1372,6 +1372,180 @@ pub fn unpack_hfd_24g_live_rgb64(
     (battery_level, leds)
 }
 
+/// Builds real-time RAM-only RGB streaming packets matching the official HFD `setMusicData` (`KX`)
+/// wire format:
+/// - USB-C: `0x32` (`GET_LED_DATA`), 8-byte header, `[slot, R, G, B]` tuples in `AK820MAX_KEY_LAYOUT` order.
+/// - 2.4G 64-byte (`lighting_version == 1 && packet_size == 64`): `0x3C` (`SET_MUSIC_DATA_24G_64_BYTE`), RGB565 BE.
+/// - 2.4G 32-byte (`lighting_version == 0`): `0x35` (`SET_MUSIC_DATA`), 4-byte custom header + 28B RGB565 BE chunks.
+pub fn build_hfd_live_rgb_stream_packets(
+    slots_rgb: &[(u8, [u8; 3])],
+    connect_type: ConnectType,
+    packet_size: usize,
+    lighting_version: u8,
+    mode_hint: u8,
+) -> Vec<Vec<u8>> {
+    if slots_rgb.is_empty() {
+        return Vec::new();
+    }
+    let pkt_size = normalize_hfd_packet_size(packet_size);
+    if connect_type == ConnectType::Usb {
+        let mut raw = Vec::with_capacity(slots_rgb.len() * 4);
+        for &(slot, [r, g, b]) in slots_rgb {
+            raw.push(slot);
+            raw.push(r);
+            raw.push(g);
+            raw.push(b);
+        }
+        let chunk_cap = pkt_size - HFD_HEADER_SIZE;
+        let num_pkts = raw.len().div_ceil(chunk_cap);
+        let mut out = Vec::with_capacity(num_pkts);
+        for idx in 0..num_pkts {
+            let off = idx * chunk_cap;
+            let end = (off + chunk_cap).min(raw.len());
+            let is_last = idx + 1 == num_pkts;
+            out.push(build_hfd_packet(
+                hfd_cmd::GET_LED_DATA,
+                (end - off) as u8,
+                off as u16,
+                pkt_size,
+                Some(&raw[off..end]),
+                (mode_hint, u8::from(is_last), 0),
+            ));
+        }
+        return out;
+    }
+
+    let mut rgb565 = Vec::with_capacity(slots_rgb.len() * 2);
+    for &(_, [r, g, b]) in slots_rgb {
+        let [hi, lo] = pack_rgb565_be(r, g, b);
+        rgb565.push(hi);
+        rgb565.push(lo);
+    }
+
+    if pkt_size == 64 && lighting_version == 1 {
+        let chunk_cap = pkt_size - HFD_HEADER_SIZE;
+        let num_pkts = rgb565.len().div_ceil(chunk_cap);
+        let mut out = Vec::with_capacity(num_pkts);
+        for idx in 0..num_pkts {
+            let off = idx * chunk_cap;
+            let end = (off + chunk_cap).min(rgb565.len());
+            let is_last = idx + 1 == num_pkts;
+            out.push(build_hfd_packet(
+                hfd_cmd::SET_MUSIC_DATA_24G_64_BYTE,
+                (end - off) as u8,
+                off as u16,
+                pkt_size,
+                Some(&rgb565[off..end]),
+                (mode_hint, u8::from(is_last), 0),
+            ));
+        }
+        return out;
+    }
+
+    let chunk_cap = pkt_size.saturating_sub(4).max(1);
+    let num_pkts = rgb565.len().div_ceil(chunk_cap);
+    let mut out = Vec::with_capacity(num_pkts);
+    for idx in 0..num_pkts {
+        let off = idx * chunk_cap;
+        let end = (off + chunk_cap).min(rgb565.len());
+        let mut pkt = vec![0u8; pkt_size];
+        pkt[0] = HFD_MAGIC_OUT;
+        pkt[1] = hfd_cmd::SET_MUSIC_DATA;
+        pkt[2] = idx as u8;
+        pkt[3] = mode_hint;
+        pkt[4..4 + (end - off)].copy_from_slice(&rgb565[off..end]);
+        out.push(pkt);
+    }
+    out
+}
+
+/// Encodes `(slot, [R, G, B])` pairs into the 512-byte 128-slot `SET_CUSTOM_LED_DATA` buffer,
+/// indexed directly by matrix slot (`0..128`), alongside a 128-entry active-slot bitmask.
+pub fn encode_hfd_live_custom_buffer(
+    slots_rgb: &[(u8, [u8; 3])],
+) -> ([u8; HFD_CUSTOM_LED_SIZE], [bool; HFD_MATRIX_SLOTS]) {
+    let mut buf = [0u8; HFD_CUSTOM_LED_SIZE];
+    let mut active = [false; HFD_MATRIX_SLOTS];
+    for i in 0..HFD_MATRIX_SLOTS {
+        buf[i * 4] = i as u8;
+    }
+    for &(slot, [r, g, b]) in slots_rgb {
+        let idx = slot as usize;
+        if idx < HFD_MATRIX_SLOTS {
+            let off = idx * 4;
+            buf[off] = slot;
+            buf[off + 1] = r;
+            buf[off + 2] = g;
+            buf[off + 3] = b;
+            active[idx] = true;
+        }
+    }
+    (buf, active)
+}
+
+/// Builds RAM-only (`is_need_last_packet_flag = false`, `header[6] = 0`) delta `0x24`
+/// (`SET_CUSTOM_LED_DATA`) packets for Live RGB streaming on AK820 MAX HE keyboards whose
+/// firmware (e.g., FW 1.31) drives per-key RAM LEDs via `mode = 128 + 0x24` rather than
+/// `0x32`/`0x35`.
+///
+/// - Skips chunks containing zero active key slots (reduces 22 -> 18 packets on 2.4G 32B,
+///   and 10 -> 9 packets on USB 64B).
+/// - When `prev_buf` is `Some`, only emits chunks where at least one active slot's R/G/B
+///   changed by more than `color_tol`, cutting 2.4G RF traffic dramatically on reactive and
+///   sparse effects.
+/// - Returns `(byte_off, byte_end, packet)` tuples so the caller can commit each chunk into
+///   `prev_buf` only after its HID ACK succeeds.
+pub fn build_hfd_live_custom_delta_packets(
+    buf: &[u8; HFD_CUSTOM_LED_SIZE],
+    active_slots: &[bool; HFD_MATRIX_SLOTS],
+    prev_buf: Option<&[u8; HFD_CUSTOM_LED_SIZE]>,
+    packet_size: usize,
+    color_tol: u8,
+) -> Vec<(usize, usize, Vec<u8>)> {
+    let pkt_size = normalize_hfd_packet_size(packet_size);
+    let chunk_cap = pkt_size - HFD_HEADER_SIZE;
+    let mut out = Vec::new();
+    let mut off = 0usize;
+    while off < HFD_CUSTOM_LED_SIZE {
+        let end = (off + chunk_cap).min(HFD_CUSTOM_LED_SIZE);
+        let start_slot = off / 4;
+        let end_slot = end.div_ceil(4).min(HFD_MATRIX_SLOTS);
+        let mut has_active = false;
+        let mut dirty = prev_buf.is_none();
+        for slot in start_slot..end_slot {
+            if !active_slots[slot] {
+                continue;
+            }
+            has_active = true;
+            if !dirty {
+                if let Some(prev) = prev_buf {
+                    let s = slot * 4;
+                    if buf[s + 1].abs_diff(prev[s + 1]) > color_tol
+                        || buf[s + 2].abs_diff(prev[s + 2]) > color_tol
+                        || buf[s + 3].abs_diff(prev[s + 3]) > color_tol
+                    {
+                        dirty = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if has_active && dirty {
+            let pkt = build_hfd_packet(
+                hfd_cmd::SET_CUSTOM_LED_DATA,
+                (end - off) as u8,
+                off as u16,
+                pkt_size,
+                Some(&buf[off..end]),
+                (0, 0, 0),
+            );
+            out.push((off, end, pkt));
+        }
+        off += chunk_cap;
+    }
+    out
+}
+
 // =====================================================================
 // 0x15 / 0x25 MACROS (400-byte directory + action streams)
 // =====================================================================
@@ -1937,6 +2111,7 @@ pub fn create_default_he_profile(name: &str) -> HeProfile {
         dks: Vec::new(),
         macros: Vec::new(),
         game_mode: default_hfd_game_mode(),
+        live_rgb: None,
         updated_at: None,
     }
 }
@@ -2431,6 +2606,7 @@ pub fn parse_official_backup_json(input: &Value) -> Result<HeProfile, String> {
         dks,
         macros,
         game_mode: clean_backup_game_mode(prof.get("gameModeInfo")),
+        live_rgb: None,
         updated_at: None,
     })
 }

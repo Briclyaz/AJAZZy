@@ -1,3 +1,9 @@
+pub mod capture;
+pub use capture::{
+    list_audio_endpoints, AudioEndpointInfo, AudioSnapshot, AudioSpectrumCapture, DEFAULT_MIC_ID,
+    NUM_BANDS,
+};
+
 use std::f32::consts::TAU;
 use std::ffi::c_void;
 use std::mem::size_of;
